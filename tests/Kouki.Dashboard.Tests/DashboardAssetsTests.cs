@@ -108,7 +108,9 @@ public sealed class DashboardAssetsTests
 
         foreach (string token in new[]
                  {
-                     "BOARD_LIMIT = 500", "AUTO_REFRESH_MS = 5000", "MOBILE_BREAKPOINT = 768",
+                     "BOARD_LIMIT = 500", "POLL_FLOOR_MS = 1000", "DEFAULT_HOOK_TTL_MS = 5000",
+                     "MOBILE_BREAKPOINT = 768", "function hookKey(name, suffix)", "state.hookTtl",
+                     "state.hookLoadedAt", "state.forceFetch",
                      "board-column-collapsed", "data-subtask-toggle", "data-board-status",
                      "data-board-status-id", "task.position", "Подзадач нет",
                      "Введите текст подзадачи.", "Не удалось создать подзадачу.",
@@ -127,6 +129,11 @@ public sealed class DashboardAssetsTests
         Assert.DoesNotContain("moved.tags", app, StringComparison.Ordinal);
         // Фильтр статусов больше не управляет запросом доски.
         Assert.DoesNotContain("params.set('status'", app, StringComparison.Ordinal);
+        // D1/D2 (T144 П4 fix): фиксированного интервала больше нет — шаг опроса задаёт ttlMs,
+        // а ключ кэша хука включает query (иначе limit=100 и дефолт делили бы один снимок).
+        Assert.DoesNotContain("AUTO_REFRESH_MS", app, StringComparison.Ordinal);
+        Assert.Contains("Date.now() - loadedAt < ttlMs", app, StringComparison.Ordinal);
+        Assert.Contains("hookKey(name, suffix)", app, StringComparison.Ordinal);
     }
 
     [Fact]

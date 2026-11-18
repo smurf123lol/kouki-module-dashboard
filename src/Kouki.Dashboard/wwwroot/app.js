@@ -37,7 +37,11 @@ const BOARD_COLUMNS = [
 
 // На доске только корневые задачи; подзадачи живут в чек-листе внутри карточки.
 const BOARD_LIMIT = 500;
-const AUTO_REFRESH_MS = 5000;
+// Тик таймера — нижняя граница опроса: чаще этого в сеть не ходим, фактический
+// интервал по каждому хуку задаёт его ttlMs (не меньше POLL_FLOOR_MS).
+const POLL_FLOOR_MS = 1000;
+// Срок жизни снимка хука по умолчанию, если в конверте нет ttlMs.
+const DEFAULT_HOOK_TTL_MS = 5000;
 // Порог мобильной вёрстки; то же число задаёт одна media query в styles.css.
 const MOBILE_BREAKPOINT = 768;
 
@@ -45,7 +49,15 @@ const PRIORITY_RU = { 1: 'низкий', 2: 'обычный', 3: 'высокий
 
 const state = {
     token: localStorage.getItem('kouki.token') || '',
+    // Кэш хуков: ключ = имя + канонический query (см. hookKey), значение { etag, data }.
     hookCache: new Map(),
+    // ttl и время загрузки считаем по тому же ключу, что и кэш.
+    hookTtl: new Map(),
+    hookLoadedAt: new Map(),
+    // forceFetch — ручное «обновить»: обходит свежесть снимков.
+    forceFetch: false,
+    tallyLoadedAt: 0,
+    tallyTelemetry: null,
     tab: 'tasks',
     telemetryHours: 24,
     tag: '',
@@ -145,14 +157,25 @@ async function hook(name, query) {
         });
     }
     const suffix = params.toString();
+    const key = hookKey(name, suffix);
+
+    const cached = state.hookCache.get(key);
+    const loadedAt = state.hookLoadedAt.get(key) || 0;
+    const ttlMs = state.hookTtl.get(key) || DEFAULT_HOOK_TTL_MS;
+    // Свежий снимок не перезапрашиваем: интервал опроса задаёт ttlMs головы конверта.
+    if (!state.forceFetch && cached && Date.now() - loadedAt < ttlMs) return cached.data;
+
     const headers = {};
     if (state.token) headers.Authorization = 'Bearer ' + state.token;
-    // Условный GET: ядро отдаёт ETag по голове конверта, повторный тик получает 304
-    // и берёт прошлые данные — тело хука не пересылается, пока не сменился seq/курсор.
-    const cached = state.hookCache.get(name);
+    // Условный GET: ядро отдаёт ETag по голове конверта (hook|version|mode|seq|cursor|hasMore),
+    // повторный тик получает 304 и берёт прошлые данные того же ключа.
     if (cached && cached.etag) headers['If-None-Match'] = cached.etag;
+
     const response = await fetch('/api/hooks/' + encodeURIComponent(name) + (suffix ? '?' + suffix : ''), { headers });
-    if (response.status === 304 && cached) return cached.data;
+    if (response.status === 304 && cached) {
+        state.hookLoadedAt.set(key, Date.now());
+        return cached.data;
+    }
     if (response.status === 401) throw new AuthError('неверный или отсутствующий токен');
     if (!response.ok) {
         let detail = '';
@@ -164,13 +187,29 @@ async function hook(name, query) {
     const etag = response.headers && typeof response.headers.get === 'function'
         ? response.headers.get('ETag')
         : null;
-    state.hookCache.set(name, { etag: etag, data: data });
-    // ttlMs головы — срок жизни снимка; тик на 5 с не чаще самого свежего снимка
-    // из уже загруженных (пока он меньше интервала).
-    if (envelope && Number.isFinite(Number(envelope.ttlMs)) && Number(envelope.ttlMs) > 0) {
-        state.hookTtlMs = Math.min(state.hookTtlMs || AUTO_REFRESH_MS, Number(envelope.ttlMs));
-    }
+    state.hookCache.set(key, { etag: etag, data: data });
+    state.hookLoadedAt.set(key, Date.now());
+    const headTtl = envelope ? Number(envelope.ttlMs) : NaN;
+    state.hookTtl.set(key, Number.isFinite(headTtl) && headTtl > 0
+        ? Math.max(headTtl, POLL_FLOOR_MS)
+        : DEFAULT_HOOK_TTL_MS);
     return data;
+}
+
+function hookKey(name, suffix) {
+    return suffix ? name + '?' + suffix : name;
+}
+
+// Мутации и ручные действия обновляют данные сразу, не дожидаясь ttl снимков:
+// на время перезагрузки hook() игнорирует свежесть кэша (тот же путь, что «обновить»).
+async function withFreshData(work) {
+    const previous = state.forceFetch;
+    state.forceFetch = true;
+    try {
+        return await work();
+    } finally {
+        state.forceFetch = previous;
+    }
 }
 
 function showBanner(message) {
@@ -269,12 +308,26 @@ async function playPhraseAudio(id) {
 /* ---------- сводка ---------- */
 
 async function refreshTally() {
+    // journal.audit читается одним ключом (limit=100) и в сводке, и на вкладке «разбор»:
+    // второй вызов берёт тот же снимок из кэша, список не обрезается дефолтом провайдера.
+    // list_telemetry — команда (durable-сессии), кэшируем её на DEFAULT_HOOK_TTL_MS,
+    // чтобы тик раз в секунду не дёргал команду без надобности.
+    const telemetryFresh = !state.forceFetch && state.tallyTelemetry !== null
+        && Date.now() - state.tallyLoadedAt < DEFAULT_HOOK_TTL_MS;
+    const telemetryPromise = telemetryFresh
+        ? Promise.resolve(state.tallyTelemetry)
+        : command('list_telemetry', { hours: 24 }).then((payload) => {
+            state.tallyTelemetry = payload;
+            state.tallyLoadedAt = Date.now();
+            return payload;
+        });
+
     const [tasks, questions, audit, reminders, telemetry] = await Promise.allSettled([
         hook('tasks.summary'),
         hook('questions.pending'),
-        hook('journal.audit'),
+        hook('journal.audit', { limit: 100 }),
         hook('reminders.due'),
-        command('list_telemetry', { hours: 24 }),
+        telemetryPromise,
     ]);
 
     setCount('count-tasks', tasks.status === 'fulfilled' ? tasks.value.total : NaN);
@@ -526,7 +579,7 @@ async function addSubtask(parentId) {
         state.openSubtasks.add(parentId);
         // Поле могло исчезнуть вместе с фокусом: иначе тик автообновления замолчит навсегда.
         state.editing = false;
-        await Promise.all([loadSubtasks(parentId), loadBoard()]);
+        await withFreshData(() => Promise.all([loadSubtasks(parentId), loadBoard()]));
         renderBoard();
     } catch (error) {
         if (error instanceof AuthError) throw error;
@@ -544,12 +597,14 @@ async function toggleSubtask(subtaskId) {
     const status = child.status === 'done' ? 'new' : 'done';
     try {
         await command('patch_task', { taskId: subtaskId, status });
-        await loadSubtasks(entry[0]);
-        await loadBoard();
+        await withFreshData(async () => {
+            await loadSubtasks(entry[0]);
+            await loadBoard();
+        });
     } catch (error) {
         if (error instanceof AuthError) throw error;
         showBanner('Не удалось изменить подзадачу.');
-        await loadBoard();
+        await withFreshData(() => loadBoard());
     }
 }
 
@@ -570,7 +625,7 @@ async function deleteTask(taskId, mode) {
         state.subtasks.delete(taskId);
         delete state.drafts[taskId];
         delete state.subtaskErrors[taskId];
-        await Promise.all([loadBoard(), refreshTally()]);
+        await withFreshData(() => Promise.all([loadBoard(), refreshTally()]));
     } catch (error) {
         if (error instanceof AuthError) throw error;
         showBanner('Не удалось удалить задачу.');
@@ -585,12 +640,12 @@ async function moveTask(taskId, status, position) {
         await command('move_task', { taskId, status, position });
         // Ответ move приходит без тегов (ограничение П2), поэтому карточку из него
         // не рисуем, а перезапрашиваем доску — как это делает автообновление.
-        await Promise.all([loadBoard(), refreshTally()]);
+        await withFreshData(() => Promise.all([loadBoard(), refreshTally()]));
         return true;
     } catch (error) {
         if (error instanceof AuthError) throw error;
         showBanner('Не удалось переместить задачу.');
-        await loadBoard();
+        await withFreshData(() => loadBoard());
         return false;
     } finally {
         state.dragging = false;
@@ -662,7 +717,7 @@ async function loadReview() {
 async function labelRecord(id, label) {
     if (!label) return;
     await command('label_classification', { id, label });
-    await Promise.all([loadReview(), loadBoard(), refreshTally()]);
+    await withFreshData(() => Promise.all([loadReview(), loadBoard(), refreshTally()]));
 }
 
 /* ---------- вопросы ---------- */
@@ -896,17 +951,17 @@ async function openTask(id, options = {}) {
 async function setTaskStatus(status) {
     if (!state.taskId) return;
     await command('patch_task', { taskId: state.taskId, status });
-    await Promise.all([loadBoard(), openTask(state.taskId, { force: true }), refreshTally()]);
+    await withFreshData(() => Promise.all([loadBoard(), openTask(state.taskId, { force: true }), refreshTally()]));
 }
 
 async function setBoardTaskStatus(taskId, status) {
     try {
         await command('patch_task', { taskId, status });
-        await Promise.all([loadBoard(), refreshTally()]);
+        await withFreshData(() => Promise.all([loadBoard(), refreshTally()]));
     } catch (error) {
         if (error instanceof AuthError) throw error;
         showBanner('Не удалось изменить статус задачи.');
-        await loadBoard();
+        await withFreshData(() => loadBoard());
     }
 }
 
@@ -948,6 +1003,8 @@ async function switchTab(tab) {
 
 async function reload(options = {}) {
     const force = options.force === true;
+    // Ручное обновление обходит свежесть снимков; тик опирается на ttlMs хуков.
+    state.forceFetch = force;
     try {
         showBanner('');
         await refreshTally();
@@ -970,6 +1027,8 @@ async function reload(options = {}) {
             showBanner('Ошибка: ' + error.message);
             setServerStatus('ошибка', 'down');
         }
+    } finally {
+        state.forceFetch = false;
     }
 }
 
@@ -1191,7 +1250,7 @@ $('questions-list')?.addEventListener('click', async (e) => {
     try {
         const created = await command('question_to_task', { questionId: qid });
         showBanner(`Задача создана: ${created.title || ''}`, 'ok');
-        await Promise.all([loadQuestions(), loadBoard(), refreshTally()]);
+        await withFreshData(() => Promise.all([loadQuestions(), loadBoard(), refreshTally()]));
     } catch (err) {
         showBanner(`Ошибка: ${err.message}`);
     } finally {
@@ -1233,7 +1292,9 @@ state.timer = setInterval(() => {
     if (state.tab === 'intake') return;
     // Тик не должен ломать перетаскивание или недописанную подзадачу.
     if (state.dragging || state.editing) return;
+    // Тик идёт раз в POLL_FLOOR_MS, но в сеть hook() ходит только когда снимок
+    // старше своего ttlMs — так шаг опроса задаётся головой конверта, а не таймером.
     reload();
-}, AUTO_REFRESH_MS);
+}, POLL_FLOOR_MS);
 
 console.info('Kouki dashboard: вкладка', TAB_IN_RU[state.tab]);
