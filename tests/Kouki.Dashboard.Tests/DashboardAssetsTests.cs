@@ -116,7 +116,7 @@ public sealed class DashboardAssetsTests
                      "Показать отменённые", "Свернуть",
                      "Удалить задачу вместе со всеми подзадачами? Подзадач:",
                      "Удалить задачу? Подзадачи станут самостоятельными. Подзадач:",
-                     "mode=cascade&confirm=true", "mode=detach",
+                     "delete_task_cascade", "delete_task_detach",
                      "state.dragging", "state.editing",
                  })
         {
@@ -243,10 +243,57 @@ public sealed class DashboardAssetsTests
     {
         string app = File.ReadAllText(Path.Combine(WebRoot, "app.js"));
 
-        Assert.Contains("/api/telemetry", app, StringComparison.Ordinal);
+        Assert.Contains("list_telemetry", app, StringComparison.Ordinal);
         Assert.Contains("loadTelemetry", app, StringComparison.Ordinal);
         Assert.Contains("telemetryHours", app, StringComparison.Ordinal);
         Assert.Contains("data-telemetry-hours", app, StringComparison.Ordinal);
+    }
+
+    // T144 П4: дашборд читает обзоры через /api/hooks/*, а параметризованные чтения
+    // и записи — через публичную поверхность POST /api/command. Предметных
+    // эндпоинтов модулей в статике быть не должно; исключения — медиа-поток
+    // (/api/audio) и healthcheck ядра.
+    [Fact]
+    public void Script_does_not_call_product_endpoints()
+    {
+        string app = File.ReadAllText(Path.Combine(WebRoot, "app.js"));
+
+        string[] forbidden =
+        [
+            "/api/tasks",
+            "/api/questions",
+            "/api/reminders",
+            "/api/actions",
+            "/api/classifications",
+            "/api/intake",
+            "/api/classify",
+            "/api/classifiers",
+            "/api/telemetry",
+            "/api/v1/telemetry",
+            "/api/transcribe",
+        ];
+
+        foreach (string endpoint in forbidden)
+        {
+            Assert.DoesNotContain(endpoint, app, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("/api/hooks/", app, StringComparison.Ordinal);
+        Assert.Contains("/api/command", app, StringComparison.Ordinal);
+        Assert.Contains("/api/audio/", app, StringComparison.Ordinal);
+        Assert.Contains("/api/health", app, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Index_has_reminders_tally_and_no_removed_tabs()
+    {
+        string html = File.ReadAllText(Path.Combine(WebRoot, "index.html"));
+
+        Assert.Contains("id=\"count-reminders\"", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("data-tab=\"wake\"", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("data-tab=\"compare\"", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("id=\"panel-wake\"", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("id=\"panel-compare\"", html, StringComparison.Ordinal);
     }
 
     [Fact]

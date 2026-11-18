@@ -50,11 +50,11 @@
         <span class="tile-value" id="count-review">—</span>
         <span class="tile-hint">фразы без уверенности</span>
     </button>
-    <button class="tile" data-tab="wake" id="tab-wake">
-        <span class="tile-label">вейк-ворд</span>
-        <span class="tile-value" id="count-wake">—</span>
-        <span class="tile-hint">аудит сэмплов</span>
-    </button>
+    <div class="tile" aria-label="напоминания">
+        <span class="tile-label">напоминания</span>
+        <span class="tile-value" id="count-reminders">—</span>
+        <span class="tile-hint">открытые сроки</span>
+    </div>
     <button class="tile" data-tab="actions">
         <span class="tile-label">действия</span>
         <span class="tile-value" id="count-actions">—</span>
@@ -64,11 +64,6 @@
         <span class="tile-label">приём</span>
         <span class="tile-value">→</span>
         <span class="tile-hint">проверить фразу</span>
-    </button>
-    <button class="tile" data-tab="compare">
-        <span class="tile-label">проверка</span>
-        <span class="tile-value">⇄</span>
-        <span class="tile-hint">сравнить роутеры</span>
     </button>
     <button class="tile" data-tab="telemetry" id="tab-telemetry">
         <span class="tile-label">телеметрия</span>
@@ -159,55 +154,6 @@
         <div class="list" id="review-list"></div>
     </section>
 
-    <section class="panel" id="panel-wake" hidden>
-        <div class="panel-head">
-            <h2>Аудит вейк-ворда</h2>
-            <span class="meta" id="wake-meta">Загрузка статистики...</span>
-            <button type="button" class="btn" id="wake-sort-btn" style="margin-left: auto; font-size: 11px; padding: 2px 8px;">Сортировка: ID ↑ (старые)</button>
-        </div>
-
-        <div id="wake-content">
-            <div class="wake-card" id="wake-card">
-                <div class="wake-meta-grid">
-                    <div class="wake-meta-item"><span class="meta">ID Сэмпла:</span><span id="wake-m-id" class="mono">-</span></div>
-                    <div class="wake-meta-item"><span class="meta">Станция:</span><span id="wake-m-station" class="mono">-</span></div>
-                    <div class="wake-meta-item"><span class="meta">Триггер:</span><span id="wake-m-trigger" class="mono">-</span></div>
-                    <div class="wake-meta-item"><span class="meta">Оценки (L1 / L2):</span><span id="wake-m-scores" class="mono">-</span></div>
-                    <div class="wake-meta-item"><span class="meta">Пороги (L1 / L2):</span><span id="wake-m-thresholds" class="mono">-</span></div>
-                    <div class="wake-meta-item"><span class="meta">Время:</span><span id="wake-m-time" class="mono">-</span></div>
-                </div>
-
-                <div class="wake-audio-box">
-                    <audio id="wake-audio" controls></audio>
-                </div>
-
-                <div class="wake-actions">
-                    <button type="button" class="btn btn-tp" id="wake-btn-tp">[1] True Positive</button>
-                    <button type="button" class="btn btn-confuser" id="wake-btn-confuser">[2] Confuser</button>
-                    <button type="button" class="btn btn-speech" id="wake-btn-speech">[3] Speech Neg</button>
-                    <button type="button" class="btn btn-noise" id="wake-btn-noise">[4] Noise</button>
-                    <button type="button" class="btn btn-del" id="wake-btn-del">[Del] Discard</button>
-                    <button type="button" class="btn btn-undo" id="wake-btn-undo">[Z] Отмена</button>
-                </div>
-
-                <div class="wake-keys-hint">
-                    <div class="wake-keys-grid">
-                        <div><kbd>Space</kbd> Play / Pause</div>
-                        <div><kbd>1</kbd> True Positive («эй гин»)</div>
-                        <div><kbd>2</kbd> Confuser («агин», «один»)</div>
-                        <div><kbd>3</kbd> Speech Neg (разговор)</div>
-                        <div><kbd>4</kbd> Noise (стук, хлопок)</div>
-                        <div><kbd>Del</kbd> Отбросить сэмпл</div>
-                        <div><kbd>Z</kbd> Отменить предыдущее</div>
-                    </div>
-                </div>
-            </div>
-            <div id="wake-empty" class="wake-empty" hidden>
-                <h3>Очередь аудита вейк-ворда пуста!</h3>
-                <p>Все сэмплы проверены или ещё не поступили со станции.</p>
-            </div>
-        </div>
-    </section>
 
     <section class="panel" id="panel-intake" hidden>
         <div class="panel-head">
@@ -234,43 +180,6 @@
         <pre class="result" id="intake-result" hidden></pre>
     </section>
 
-    <section class="panel" id="panel-compare" hidden>
-        <div class="panel-head">
-            <h2>Проверка</h2>
-            <span class="meta">одна фраза — все классификаторы: где ответы расходятся</span>
-        </div>
-
-        <form class="intake" id="compare-form">
-            <textarea id="compare-text" rows="3" placeholder="покажи мои задачи"></textarea>
-            <div class="intake-row">
-                <div class="chips" id="classifier-list"></div>
-                <button class="btn primary" type="submit">сравнить</button>
-            </div>
-        </form>
-
-        <div class="intake-row">
-            <label class="field">
-                <span>WAV-файл (16 кГц моно)</span>
-                <input type="file" id="transcribe-file" accept=".wav,audio/wav">
-            </label>
-            <button class="btn" type="button" id="transcribe-btn">распознать</button>
-            <span class="meta" id="transcribe-meta"></span>
-        </div>
-
-        <div class="table-wrap">
-            <table class="grid" id="compare-table">
-                <thead>
-                <tr>
-                    <th>классификатор</th><th>интент</th><th>уверенность</th><th>порог</th><th>модель</th><th>ошибка</th>
-                </tr>
-                </thead>
-                <tbody id="compare-body">
-                <tr><td colspan="6" class="meta">—</td></tr>
-                </tbody>
-            </table>
-        </div>
-        <pre class="result" id="compare-result" hidden></pre>
-    </section>
 
     <section class="panel" id="panel-actions" hidden>
         <div class="panel-head">

@@ -23,7 +23,7 @@ const OUTCOME_RU = {
     failed: 'ошибка',
 };
 
-const TAB_IN_RU = { tasks: 'задачи', questions: 'вопросы', review: 'разбор', intake: 'приём', compare: 'проверка', actions: 'действия', telemetry: 'телеметрия' };
+const TAB_IN_RU = { tasks: 'задачи', questions: 'вопросы', review: 'разбор', intake: 'приём', actions: 'действия', telemetry: 'телеметрия' };
 
 // Доска — пять колонок по статусам. «Отменено» свёрнута при каждой загрузке страницы;
 // состояние сворачивания не запоминается (спека T78, §2.6).
@@ -45,6 +45,7 @@ const PRIORITY_RU = { 1: 'низкий', 2: 'обычный', 3: 'высокий
 
 const state = {
     token: localStorage.getItem('kouki.token') || '',
+    hookCache: new Map(),
     tab: 'tasks',
     telemetryHours: 24,
     tag: '',
@@ -110,6 +111,66 @@ async function api(path, options = {}) {
         throw new Error(`${response.status}: ${detail}`);
     }
     return response.status === 204 ? null : response.json();
+}
+
+// Слой данных T144 П4: обзоры дашборд читает через хуки ядра, а параметризованные
+// чтения и записи — через публичную поверхность хоста POST /api/command.
+// Предметные HTTP-эндпоинты модулей здесь больше не используются: их данные
+// приходят хуком (обзор) или командой (точечный запрос/запись).
+async function command(name, args) {
+    const payload = await api('/api/command', {
+        method: 'POST',
+        body: JSON.stringify({ command: name, args: args || {} }),
+    });
+    if (payload && payload.error) {
+        throw new Error(String(payload.error));
+    }
+    return payload;
+}
+
+async function commandWithConfirm(name, args) {
+    const payload = await api('/api/command?confirm=true', {
+        method: 'POST',
+        body: JSON.stringify({ command: name, args: args || {} }),
+    });
+    if (payload && payload.error) throw new Error(String(payload.error));
+    return payload;
+}
+
+async function hook(name, query) {
+    const params = new URLSearchParams();
+    if (query) {
+        Object.entries(query).forEach(([key, value]) => {
+            if (value !== undefined && value !== null && value !== '') params.set(key, String(value));
+        });
+    }
+    const suffix = params.toString();
+    const headers = {};
+    if (state.token) headers.Authorization = 'Bearer ' + state.token;
+    // Условный GET: ядро отдаёт ETag по голове конверта, повторный тик получает 304
+    // и берёт прошлые данные — тело хука не пересылается, пока не сменился seq/курсор.
+    const cached = state.hookCache.get(name);
+    if (cached && cached.etag) headers['If-None-Match'] = cached.etag;
+    const response = await fetch('/api/hooks/' + encodeURIComponent(name) + (suffix ? '?' + suffix : ''), { headers });
+    if (response.status === 304 && cached) return cached.data;
+    if (response.status === 401) throw new AuthError('неверный или отсутствующий токен');
+    if (!response.ok) {
+        let detail = '';
+        try { detail = JSON.stringify(await response.json()); } catch { detail = await response.text(); }
+        throw new Error(`${response.status}: ${detail}`);
+    }
+    const envelope = await response.json();
+    const data = envelope && envelope.data ? envelope.data : envelope;
+    const etag = response.headers && typeof response.headers.get === 'function'
+        ? response.headers.get('ETag')
+        : null;
+    state.hookCache.set(name, { etag: etag, data: data });
+    // ttlMs головы — срок жизни снимка; тик на 5 с не чаще самого свежего снимка
+    // из уже загруженных (пока он меньше интервала).
+    if (envelope && Number.isFinite(Number(envelope.ttlMs)) && Number(envelope.ttlMs) > 0) {
+        state.hookTtlMs = Math.min(state.hookTtlMs || AUTO_REFRESH_MS, Number(envelope.ttlMs));
+    }
+    return data;
 }
 
 function showBanner(message) {
@@ -208,23 +269,22 @@ async function playPhraseAudio(id) {
 /* ---------- сводка ---------- */
 
 async function refreshTally() {
-    const [tasks, questions, review, wakeStats, actions, telemetry] = await Promise.allSettled([
-        api('/api/tasks?limit=200'),
-        api('/api/questions?limit=100'),
-        api('/api/classifications?unresolved=true&limit=100'),
-        api('/api/v1/telemetry/stats'),
-        api('/api/actions?limit=100'),
-        api('/api/telemetry?hours=24'),
+    const [tasks, questions, audit, reminders, telemetry] = await Promise.allSettled([
+        hook('tasks.summary'),
+        hook('questions.pending'),
+        hook('journal.audit'),
+        hook('reminders.due'),
+        command('list_telemetry', { hours: 24 }),
     ]);
 
-    setCount('count-tasks', tasks.status === 'fulfilled' ? tasks.value.length : NaN);
-    setCount('count-questions', questions.status === 'fulfilled' ? questions.value.length : NaN);
-    setCount('count-review', review.status === 'fulfilled' ? review.value.length : NaN);
-    setCount('count-wake', wakeStats.status === 'fulfilled' && wakeStats.value ? wakeStats.value.reviewQueueCount : NaN);
-    setCount('count-actions', actions.status === 'fulfilled' ? actions.value.length : NaN);
+    setCount('count-tasks', tasks.status === 'fulfilled' ? tasks.value.total : NaN);
+    setCount('count-questions', questions.status === 'fulfilled' ? questions.value.count : NaN);
+    setCount('count-review', audit.status === 'fulfilled' ? audit.value.unresolvedCount : NaN);
+    setCount('count-reminders', reminders.status === 'fulfilled' ? reminders.value.count : NaN);
+    setCount('count-actions', audit.status === 'fulfilled' ? audit.value.actionsCount : NaN);
     setCount('count-telemetry', telemetry.status === 'fulfilled' && telemetry.value?.totals ? telemetry.value.totals.requests : NaN);
 
-    const auth = [tasks, questions, review, wakeStats, actions, telemetry].some((result) => result.status === 'rejected' && result.reason instanceof AuthError);
+    const auth = [tasks, questions, audit, reminders, telemetry].some((result) => result.status === 'rejected' && result.reason instanceof AuthError);
     if (auth) throw new AuthError('нет токена');
 }
 
@@ -289,12 +349,24 @@ function applyList(container, items, keyOf, signatureOf, render, emptyHtml) {
 /* ---------- задачи ---------- */
 
 async function loadBoard() {
-    const params = new URLSearchParams();
-    params.set('topLevel', 'true');
-    params.set('limit', String(BOARD_LIMIT));
-    if (state.tag) params.set('tag', state.tag);
+    // Доска — обзорный экран: все задачи приходят одним хуком tasks.board,
+    // а подзадачи раскладываются по parentId на клиенте (без отдельных запросов).
+    const board = await hook('tasks.board', { limit: BOARD_LIMIT });
+    const allTasks = Array.isArray(board.tasks) ? board.tasks : [];
+    state.allTasks = allTasks;
 
-    const tasks = await api('/api/tasks?' + params.toString());
+    // Раскрытые чек-листы берут детей из того же снимка: отдельного запроса на подзадачи нет,
+    // но после создания/галочки состояние должно догнать новый снимок.
+    if (state.openSubtasks.size) {
+        await Promise.all(Array.from(state.openSubtasks).map((parentId) => loadSubtasks(parentId)));
+    }
+
+    let tasks = allTasks.filter((task) => !task.parentId);
+    if (state.tag) {
+        const tag = String(state.tag).replace(/^#/, '').toLowerCase();
+        tasks = tasks.filter((task) => (task.tags || []).map((item) => String(item).toLowerCase()).includes(tag));
+    }
+
     state.boardTasks = tasks.slice().sort((a, b) => (Number(a.position) || 0) - (Number(b.position) || 0)
         || String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
         || String(a.id).localeCompare(String(b.id)));
@@ -304,7 +376,7 @@ async function loadBoard() {
     const parts = [tasks.length ? `${tasks.length} карточек` : ''];
     if (state.tag) parts.push('тег #' + state.tag);
     $('tasks-meta').textContent = parts.filter(Boolean).join(' · ');
-    setCount('count-tasks', tasks.length);
+    setCount('count-tasks', allTasks.length);
 }
 
 function boardColumnTasks(status) {
@@ -418,7 +490,7 @@ function renderBoardCard(task) {
 }
 
 async function loadSubtasks(parentId) {
-    const items = await api(`/api/tasks?parentId=${encodeURIComponent(parentId)}&limit=${BOARD_LIMIT}`);
+    const items = (state.allTasks || []).filter((task) => String(task.parentId || '') === String(parentId));
     state.subtasks.set(parentId, items);
 }
 
@@ -449,10 +521,7 @@ async function addSubtask(parentId) {
 
     delete state.subtaskErrors[parentId];
     try {
-        await api('/api/tasks', {
-            method: 'POST',
-            body: JSON.stringify({ text, parentId }),
-        });
+        await command('add_task', { text, parentId });
         delete state.drafts[parentId];
         state.openSubtasks.add(parentId);
         // Поле могло исчезнуть вместе с фокусом: иначе тик автообновления замолчит навсегда.
@@ -474,10 +543,7 @@ async function toggleSubtask(subtaskId) {
     const child = entry[1].find((item) => item.id === subtaskId);
     const status = child.status === 'done' ? 'new' : 'done';
     try {
-        await api(`/api/tasks/${subtaskId}`, {
-            method: 'PATCH',
-            body: JSON.stringify({ status }),
-        });
+        await command('patch_task', { taskId: subtaskId, status });
         await loadSubtasks(entry[0]);
         await loadBoard();
     } catch (error) {
@@ -495,10 +561,11 @@ async function deleteTask(taskId, mode) {
         : `Удалить задачу вместе со всеми подзадачами? Подзадач: ${count}.`;
     if (!confirmAction(message)) return;
 
-    // Каскад задевает подзадачи, поэтому сервер требует явный confirm=true.
-    const query = mode === 'detach' ? 'mode=detach' : 'mode=cascade&confirm=true';
+    // Каскад задевает подзадачи: выбираем явную команду удаления.
     try {
-        await api(`/api/tasks/${taskId}?${query}`, { method: 'DELETE' });
+        // Каскад требует явного подтверждения: хост читает его из query (§2.5).
+        if (mode === 'detach') await command('delete_task_detach', { taskId });
+        else await commandWithConfirm('delete_task_cascade', { taskId });
         state.openSubtasks.delete(taskId);
         state.subtasks.delete(taskId);
         delete state.drafts[taskId];
@@ -515,10 +582,7 @@ async function moveTask(taskId, status, position) {
 
     state.dragging = true;
     try {
-        await api(`/api/tasks/${taskId}/move`, {
-            method: 'POST',
-            body: JSON.stringify({ status, position }),
-        });
+        await command('move_task', { taskId, status, position });
         // Ответ move приходит без тегов (ограничение П2), поэтому карточку из него
         // не рисуем, а перезапрашиваем доску — как это делает автообновление.
         await Promise.all([loadBoard(), refreshTally()]);
@@ -563,7 +627,8 @@ function tagChips(tags) {
 /* ---------- разбор ---------- */
 
 async function loadReview() {
-    const items = await api('/api/classifications?unresolved=true&limit=100');
+    const audit = await hook('journal.audit', { limit: 100 });
+    const items = Array.isArray(audit.unresolved) ? audit.unresolved : [];
     const list = $('review-list');
     $('review-meta').textContent = items.length ? `${items.length} фраз` : '';
     setCount('count-review', items.length);
@@ -596,10 +661,7 @@ async function loadReview() {
 
 async function labelRecord(id, label) {
     if (!label) return;
-    await api(`/api/classifications/${id}/label`, {
-        method: 'POST',
-        body: JSON.stringify({ label }),
-    });
+    await command('label_classification', { id, label });
     await Promise.all([loadReview(), loadBoard(), refreshTally()]);
 }
 
@@ -607,7 +669,8 @@ async function labelRecord(id, label) {
 
 async function loadQuestions() {
     const list = $('questions-list');
-    const questions = await api('/api/questions?limit=100');
+    const payload = await command('list_questions', { limit: 100 });
+    const questions = Array.isArray(payload.questions) ? payload.questions : [];
     $('questions-meta').textContent = questions.length ? `${questions.length} вопросов` : '';
     setCount('count-questions', questions.length);
 
@@ -642,8 +705,8 @@ async function loadQuestions() {
 /* ---------- действия ---------- */
 
 async function loadActions(query = '') {
-    const url = query ? `/api/actions?limit=100&q=${encodeURIComponent(query)}` : '/api/actions?limit=100';
-    const actions = await api(url);
+    const payload = await command('list_actions', { limit: 100, query: query || undefined });
+    const actions = Array.isArray(payload.actions) ? payload.actions : [];
     const body = $('actions-table').querySelector('tbody');
     $('actions-meta').textContent = actions.length ? `${actions.length} записей` : (query ? 'Ничего не найдено' : '');
     if (!query) setCount('count-actions', actions.length);
@@ -679,7 +742,7 @@ function formatBytes(bytes) {
 
 async function loadTelemetry() {
     const hours = state.telemetryHours || 24;
-    const telemetry = await api(`/api/telemetry?hours=${hours}`);
+    const telemetry = await command('list_telemetry', { hours });
 
     setCount('count-telemetry', telemetry.totals.requests);
     $('telemetry-meta').textContent = `${telemetry.totals.requests} запросов за ${hours} ч · с ${formatTime(telemetry.since)}`;
@@ -734,11 +797,14 @@ async function openTask(id, options = {}) {
         releaseAudioUrls();
     }
 
-    const [task, actions, classifications] = await Promise.all([
-        api(`/api/tasks/${id}`),
-        api(`/api/actions?taskId=${id}&limit=100`),
-        api(`/api/classifications?taskId=${id}&limit=50`),
+    const [taskPayload, actionsPayload, classificationsPayload] = await Promise.all([
+        command('get_task', { taskId: id }),
+        command('list_actions', { taskId: id, limit: 100 }),
+        command('list_classifications', { taskId: id, limit: 50 }),
     ]);
+    const task = taskPayload && taskPayload.task ? taskPayload.task : taskPayload;
+    const actions = Array.isArray(actionsPayload.actions) ? actionsPayload.actions : [];
+    const classifications = Array.isArray(classificationsPayload.entries) ? classificationsPayload.entries : [];
 
     // Автообновление не должно перерисовывать карточку, если ничего не поменялось:
     // иначе прокрутка таймлайна прыгает к началу каждые пять секунд, а играющее
@@ -829,19 +895,13 @@ async function openTask(id, options = {}) {
 
 async function setTaskStatus(status) {
     if (!state.taskId) return;
-    await api(`/api/tasks/${state.taskId}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status }),
-    });
+    await command('patch_task', { taskId: state.taskId, status });
     await Promise.all([loadBoard(), openTask(state.taskId, { force: true }), refreshTally()]);
 }
 
 async function setBoardTaskStatus(taskId, status) {
     try {
-        await api(`/api/tasks/${taskId}`, {
-            method: 'PATCH',
-            body: JSON.stringify({ status }),
-        });
+        await command('patch_task', { taskId, status });
         await Promise.all([loadBoard(), refreshTally()]);
     } catch (error) {
         if (error instanceof AuthError) throw error;
@@ -862,10 +922,7 @@ async function submitIntake(event) {
     result.textContent = 'Отправляю…';
 
     try {
-        const response = await api('/api/intake', {
-            method: 'POST',
-            body: JSON.stringify({ text, source: $('intake-source').value }),
-        });
+        const response = await command('intake', { text, source: $('intake-source').value });
         result.textContent = JSON.stringify(response, null, 2);
         $('intake-text').value = '';
         await Promise.all([refreshTally(), loadActions()]);
@@ -873,218 +930,6 @@ async function submitIntake(event) {
         result.textContent = 'Ошибка: ' + error.message;
     }
 }
-
-/* ---------- проверка: сравнение классификаторов и распознавание файла ---------- */
-
-const selectedClassifiers = new Set();
-
-async function loadClassifiers() {
-    const list = $('classifier-list');
-    if (list.dataset.loaded === 'true') return;
-
-    const response = await api('/api/classifiers');
-    const names = response.classifiers || [];
-
-    list.innerHTML = names.map((name) => {
-        /* «+journal» пишет в журнал при каждом прогоне — по умолчанию выключен. */
-        const checked = !name.includes('+journal');
-        if (checked) selectedClassifiers.add(name);
-        return `<button type="button" class="chip${checked ? ' is-active' : ''}" data-classifier="${esc(name)}">${esc(name)}</button>`;
-    }).join('');
-
-    list.dataset.loaded = 'true';
-}
-
-function renderCompare(response) {
-    const body = $('compare-body');
-    const results = response.results || [];
-
-    if (results.length === 0) {
-        body.innerHTML = '<tr><td colspan="6" class="meta">нет выбранных классификаторов</td></tr>';
-        return;
-    }
-
-    body.innerHTML = results.map((item) => `<tr>
-        <td>${esc(item.classifier)}</td>
-        <td>${esc(item.intent)}</td>
-        <td>${(item.score * 100).toFixed(0)} %</td>
-        <td>${item.confident ? 'да' : 'нет'} (${(response.threshold * 100).toFixed(0)} %)</td>
-        <td>${esc(item.model)}</td>
-        <td class="err">${esc(item.error || '')}</td>
-    </tr>`).join('');
-}
-
-async function compareText(event) {
-    if (event) event.preventDefault();
-    const text = $('compare-text').value.trim();
-    const result = $('compare-result');
-    if (!text) return;
-
-    try {
-        const body = { text, classifiers: Array.from(selectedClassifiers) };
-        const response = await api('/api/classify', { method: 'POST', body: JSON.stringify(body) });
-        renderCompare(response);
-        result.hidden = true;
-    } catch (error) {
-        result.hidden = false;
-        result.textContent = 'Ошибка: ' + error.message;
-    }
-}
-
-async function transcribeFile() {
-    const input = $('transcribe-file');
-    const meta = $('transcribe-meta');
-    const file = input.files && input.files[0];
-
-    if (!file) {
-        meta.textContent = 'выберите WAV-файл';
-        return;
-    }
-
-    meta.textContent = 'распознаю…';
-
-    try {
-        const buffer = await file.arrayBuffer();
-        const response = await fetch('/api/transcribe', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'audio/wav',
-                ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}),
-            },
-            body: buffer,
-        });
-
-        if (response.status === 401) throw new AuthError('401');
-
-        const payload = await response.json().catch(() => ({}));
-
-        if (!response.ok) {
-            meta.textContent = payload.error || `код ${response.status}`;
-            return;
-        }
-
-        meta.textContent = `услышано за ${payload.durationSec.toFixed(2)} с`;
-        $('compare-text').value = payload.transcript || '';
-        await compareText(null);
-    } catch (error) {
-        meta.textContent = error instanceof AuthError ? 'нужен токен' : 'ошибка: ' + error.message;
-    }
-}
-
-/* ---------- аудит вейк-ворда ---------- */
-
-async function loadWake() {
-    try {
-        const stats = await api('/api/v1/telemetry/stats');
-        $('wake-meta').textContent = `Очередь: ${stats.reviewQueueCount} | Не-речь (auto): ${stats.autoNoiseCount} | Размечено: ${stats.labeledCount} | Всего: ${stats.totalSamples}`;
-        
-        const countChanged = (stats.reviewQueueCount !== state.lastReviewQueueCount);
-        state.lastReviewQueueCount = stats.reviewQueueCount;
-
-        if (countChanged || !state.wakeQueue || state.wakeQueue.length === 0) {
-            const queue = await api('/api/v1/telemetry/review-queue?limit=50');
-            const sortFn = (a, b) => state.wakeSortDesc
-                ? ((Number(b.sampleId) || b.capturedAtUnixMs) - (Number(a.sampleId) || a.capturedAtUnixMs))
-                : ((Number(a.sampleId) || a.capturedAtUnixMs) - (Number(b.sampleId) || b.capturedAtUnixMs));
-            const currentId = state.wakeCurrent ? state.wakeCurrent.sampleId : null;
-            state.wakeQueue = Array.isArray(queue)
-                ? queue.filter(item => item.sampleId !== currentId).sort(sortFn)
-                : [];
-        }
-        if (!state.wakeCurrent) {
-            await renderWakeSample();
-        }
-    } catch (error) {
-        $('wake-meta').textContent = 'Ошибка загрузки: ' + error.message;
-    }
-}
-
-async function renderWakeSample() {
-    if (!state.wakeQueue || state.wakeQueue.length === 0) {
-        try {
-            const queue = await api('/api/v1/telemetry/review-queue?limit=50');
-            const sortFn = (a, b) => state.wakeSortDesc
-                ? ((Number(b.sampleId) || b.capturedAtUnixMs) - (Number(a.sampleId) || a.capturedAtUnixMs))
-                : ((Number(a.sampleId) || a.capturedAtUnixMs) - (Number(b.sampleId) || b.capturedAtUnixMs));
-            state.wakeQueue = Array.isArray(queue) ? queue.slice().sort(sortFn) : [];
-        } catch {
-            state.wakeQueue = [];
-        }
-    }
-    if (!state.wakeQueue || state.wakeQueue.length === 0) {
-        state.wakeCurrent = null;
-        $('wake-card').hidden = true;
-        $('wake-empty').hidden = false;
-        return;
-    }
-    state.wakeCurrent = state.wakeQueue.shift();
-    const cur = state.wakeCurrent;
-    $('wake-card').hidden = false;
-    $('wake-empty').hidden = true;
-
-    $('wake-m-id').textContent = cur.sampleId;
-    $('wake-m-station').textContent = cur.stationId;
-    $('wake-m-trigger').textContent = cur.triggerType;
-    $('wake-m-scores').textContent = `${cur.l1Score.toFixed(2)} / ${cur.l2Score.toFixed(2)}`;
-    $('wake-m-thresholds').textContent = `${cur.l1Threshold.toFixed(2)} / ${cur.l2Threshold.toFixed(2)}`;
-    $('wake-m-time').textContent = new Date(cur.capturedAtUnixMs).toLocaleTimeString();
-
-    try {
-        const audioRes = await fetch('/api/v1/telemetry/audio/' + encodeURIComponent(cur.sampleId), {
-            headers: state.token ? { Authorization: 'Bearer ' + state.token } : {},
-        });
-        if (audioRes.ok) {
-            const blob = await audioRes.blob();
-            if (state.wakeBlobUrl) URL.revokeObjectURL(state.wakeBlobUrl);
-            state.wakeBlobUrl = URL.createObjectURL(blob);
-            $('wake-audio').src = state.wakeBlobUrl;
-            $('wake-audio').play().catch(() => {});
-        } else {
-            console.warn('Сэмпл ' + cur.sampleId + ' не найден (404), переход к следующему');
-            state.wakeCurrent = null;
-            await renderWakeSample();
-            return;
-        }
-    } catch (e) {
-        console.error('Ошибка воспроизведения аудио вейк-ворда', e);
-    }
-}
-
-async function classifyWake(label) {
-    if (!state.wakeCurrent) return;
-    const sampleId = state.wakeCurrent.sampleId;
-    state.wakeLastId = sampleId;
-    state.wakeCurrent = null;
-    try {
-        await api('/api/v1/telemetry/classify/' + encodeURIComponent(sampleId), {
-            method: 'POST',
-            body: JSON.stringify({ label }),
-        });
-        await refreshTally();
-        const stats = await api('/api/v1/telemetry/stats');
-        $('wake-meta').textContent = `Очередь: ${stats.reviewQueueCount} | Не-речь (auto): ${stats.autoNoiseCount} | Размечено: ${stats.labeledCount} | Всего: ${stats.totalSamples}`;
-        await renderWakeSample();
-    } catch (e) {
-        $('wake-meta').textContent = 'Ошибка разметки: ' + e.message;
-    }
-}
-
-async function undoWake() {
-    if (!state.wakeLastId) return;
-    try {
-        await api('/api/v1/telemetry/undo/' + encodeURIComponent(state.wakeLastId), {
-            method: 'POST',
-        });
-        state.wakeLastId = null;
-        state.wakeCurrent = null;
-        state.wakeQueue = [];
-        await loadWake();
-    } catch (e) {
-        $('wake-meta').textContent = 'Ошибка отмены: ' + e.message;
-    }
-}
-
-/* ---------- переключение вкладок ---------- */
 
 async function switchTab(tab) {
     state.tab = tab;
@@ -1094,9 +939,7 @@ async function switchTab(tab) {
     $('panel-tasks').hidden = tab !== 'tasks';
     $('panel-questions').hidden = tab !== 'questions';
     $('panel-review').hidden = tab !== 'review';
-    $('panel-wake').hidden = tab !== 'wake';
     $('panel-intake').hidden = tab !== 'intake';
-    $('panel-compare').hidden = tab !== 'compare';
     $('panel-actions').hidden = tab !== 'actions';
     $('panel-telemetry').hidden = tab !== 'telemetry';
 
@@ -1116,8 +959,6 @@ async function reload(options = {}) {
         if (state.tab === 'tasks') await loadBoard();
         else if (state.tab === 'questions') await loadQuestions();
         else if (state.tab === 'review') await loadReview();
-        else if (state.tab === 'wake') await loadWake();
-        else if (state.tab === 'compare') await loadClassifiers();
         else if (state.tab === 'actions') await loadActions($('actions-search')?.value.trim() || '');
         else if (state.tab === 'telemetry') await loadTelemetry();
         if (state.taskId) await openTask(state.taskId, { force });
@@ -1340,22 +1181,7 @@ $('detail-close').addEventListener('click', () => {
 });
 
 $('intake-form').addEventListener('submit', submitIntake);
-$('compare-form').addEventListener('submit', compareText);
-$('transcribe-btn').addEventListener('click', transcribeFile);
 
-$('classifier-list').addEventListener('click', (event) => {
-    const chip = event.target.closest('[data-classifier]');
-    if (!chip) return;
-
-    const name = chip.dataset.classifier;
-    if (selectedClassifiers.has(name)) {
-        selectedClassifiers.delete(name);
-        chip.classList.remove('is-active');
-    } else {
-        selectedClassifiers.add(name);
-        chip.classList.add('is-active');
-    }
-});
 
 $('questions-list')?.addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-create-task]');
@@ -1363,7 +1189,7 @@ $('questions-list')?.addEventListener('click', async (e) => {
     const qid = btn.dataset.createTask;
     btn.disabled = true;
     try {
-        const created = await api(`/api/questions/${qid}/task`, { method: 'POST' });
+        const created = await command('question_to_task', { questionId: qid });
         showBanner(`Задача создана: ${created.title || ''}`, 'ok');
         await Promise.all([loadQuestions(), loadBoard(), refreshTally()]);
     } catch (err) {
@@ -1390,51 +1216,9 @@ $('save-token').addEventListener('click', async () => {
 
 $('refresh').addEventListener('click', () => reload({ force: true }));
 
-$('wake-btn-tp')?.addEventListener('click', () => classifyWake('TP'));
-$('wake-btn-confuser')?.addEventListener('click', () => classifyWake('CONFUSER'));
-$('wake-btn-speech')?.addEventListener('click', () => classifyWake('SPEECH_NEG'));
-$('wake-btn-noise')?.addEventListener('click', () => classifyWake('NOISE'));
-$('wake-btn-del')?.addEventListener('click', () => classifyWake('DISCARD'));
-$('wake-btn-undo')?.addEventListener('click', () => undoWake());
-$('wake-sort-btn')?.addEventListener('click', async () => {
-    state.wakeSortDesc = !state.wakeSortDesc;
-    $('wake-sort-btn').textContent = state.wakeSortDesc ? 'Сортировка: ID ↓ (новые)' : 'Сортировка: ID ↑ (старые)';
-    try {
-        const queue = await api('/api/v1/telemetry/review-queue?limit=50');
-        const sortFn = (a, b) => state.wakeSortDesc
-            ? ((Number(b.sampleId) || b.capturedAtUnixMs) - (Number(a.sampleId) || a.capturedAtUnixMs))
-            : ((Number(a.sampleId) || a.capturedAtUnixMs) - (Number(b.sampleId) || b.capturedAtUnixMs));
-        state.wakeQueue = Array.isArray(queue) ? queue.slice().sort(sortFn) : [];
-        state.wakeCurrent = null;
-        await renderWakeSample();
-    } catch (e) {
-        console.error('Ошибка смены сортировки:', e);
-    }
-});
-
 document.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && state.tab === 'intake') {
         $('intake-form').requestSubmit();
-    }
-    if (state.tab === 'wake') {
-        if (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA') return;
-        if (event.code === 'Space') {
-            event.preventDefault();
-            const audio = $('wake-audio');
-            if (audio) { if (audio.paused) audio.play(); else audio.pause(); }
-        } else if (event.key === '1') {
-            classifyWake('TP');
-        } else if (event.key === '2') {
-            classifyWake('CONFUSER');
-        } else if (event.key === '3') {
-            classifyWake('SPEECH_NEG');
-        } else if (event.key === '4') {
-            classifyWake('NOISE');
-        } else if (event.key === 'Delete' || event.key === 'Backspace') {
-            classifyWake('DISCARD');
-        } else if (event.key === 'z' || event.key === 'Z' || event.key === 'я' || event.key === 'Я') {
-            undoWake();
-        }
     }
 });
 
