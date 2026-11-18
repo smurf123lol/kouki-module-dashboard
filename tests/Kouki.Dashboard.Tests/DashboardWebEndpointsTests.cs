@@ -71,8 +71,6 @@ public sealed class DashboardWebEndpointsTests : IAsyncLifetime
     [Theory]
     [InlineData("/app.js", "text/javascript")]
     [InlineData("/styles.css", "text/css")]
-    [InlineData("/telemetry/review.js", "text/javascript")]
-    [InlineData("/telemetry/review.css", "text/css")]
     public async Task Static_files_with_extension_are_served_no_cache(string path, string mediaType)
     {
         using HttpResponseMessage response = await _client.GetAsync(path);

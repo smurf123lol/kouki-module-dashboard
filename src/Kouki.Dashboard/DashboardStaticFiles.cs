@@ -81,7 +81,7 @@ public static class DashboardWebEndpoints
         // в эвристическом кэше, иначе после деплоя новый HTML работает со старым скриптом.
         //
         // Паттерн задан явно: у fallback по умолчанию `{*path:nonfile}`, и пути с расширением
-        // (`/app.js`, `/styles.css`, `/telemetry/review.js`) в него не попадают — в модульном
+        // (`/app.js`, `/styles.css`) в него не попадают — в модульном
         // деплое они отдавались 404-й, хотя файлы лежат рядом со сборкой.
         endpoints.MapFallback("/{**path}", async context =>
         {
