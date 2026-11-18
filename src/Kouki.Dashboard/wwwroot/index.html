@@ -232,6 +232,25 @@
             </div>
         </div>
 
+        <div class="section-title section-title-spaced">Wake word: данные для тренировки</div>
+        <div class="telemetry-card wake-word-card" id="wake-word-card">
+            <div class="wake-word-head">
+                <span class="telemetry-card-label">размеченные сэмплы wake-word</span>
+                <a class="wake-word-link" href="/telemetry/review">размечать →</a>
+            </div>
+            <div class="wake-word-numbers">
+                <span>всего: <b id="wake-word-total">—</b></span>
+                <span>TP: <b id="wake-word-tp">—</b></span>
+                <span>конфузеры: <b id="wake-word-confuser">—</b></span>
+                <span>речь-негативы: <b id="wake-word-speech-neg">—</b></span>
+                <span>шум: <b id="wake-word-noise">—</b></span>
+                <span>в очереди: <b id="wake-word-review">—</b></span>
+                <span>отброшено: <b id="wake-word-discard">—</b></span>
+            </div>
+            <div class="wake-word-meta">последняя разметка — <span id="wake-word-last-labeled">—</span></div>
+            <div class="wake-word-hint">собрать локально: <code>wake-lab stage harvest</code></div>
+        </div>
+
         <div class="section-title section-title-spaced">По эндпоинтам</div>
         <div class="table-wrap">
             <table class="grid" id="telemetry-endpoints-table">

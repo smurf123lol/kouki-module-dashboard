@@ -248,6 +248,31 @@ public sealed class DashboardAssetsTests
         Assert.Contains("id=\"telemetry-audio-bytes\"", html, StringComparison.Ordinal);
         Assert.Contains("id=\"telemetry-endpoints-table\"", html, StringComparison.Ordinal);
         Assert.Contains("id=\"telemetry-sources-table\"", html, StringComparison.Ordinal);
+
+        // T159 П4: карточка «данные для тренировки wake-word» в панели телеметрии.
+        Assert.Contains("Wake word: данные для тренировки", html, StringComparison.Ordinal);
+        Assert.Contains("id=\"wake-word-card\"", html, StringComparison.Ordinal);
+        Assert.Contains("id=\"wake-word-total\"", html, StringComparison.Ordinal);
+        Assert.Contains("id=\"wake-word-tp\"", html, StringComparison.Ordinal);
+        Assert.Contains("id=\"wake-word-confuser\"", html, StringComparison.Ordinal);
+        Assert.Contains("id=\"wake-word-review\"", html, StringComparison.Ordinal);
+        Assert.Contains("id=\"wake-word-last-labeled\"", html, StringComparison.Ordinal);
+        Assert.Contains("href=\"/telemetry/review\"", html, StringComparison.Ordinal);
+        Assert.Contains("wake-lab stage harvest", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Script_reads_wake_dataset_snapshot_only_through_hook()
+    {
+        string app = File.ReadAllText(Path.Combine(WebRoot, "app.js"));
+
+        // Снимок вордсета читается тем же hook()-каналом; прямых запросов к
+        // /api/v1/telemetry/labeled или ленте кадров статика не делает.
+        Assert.Contains("hook('telemetry.wake.dataset'", app, StringComparison.Ordinal);
+        Assert.Contains("renderWakeWord", app, StringComparison.Ordinal);
+        Assert.Contains("byLabel", app, StringComparison.Ordinal);
+        Assert.Contains("lastLabeledAt", app, StringComparison.Ordinal);
+        Assert.DoesNotContain("/api/v1/telemetry/labeled", app, StringComparison.Ordinal);
     }
 
     [Fact]

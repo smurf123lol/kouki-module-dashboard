@@ -840,6 +840,36 @@ async function loadTelemetry() {
                 </tr>`).join('') || '<tr><td colspan="3" class="empty">Источников за это окно не было.</td></tr>';
         }
     }
+
+    // Данные для тренировки wake-word (T159 П4): только снимок-хук, без прямых
+    // запросов к предметным эндпоинтам телеметрии (T144 П4). Без модуля telemetry
+    // хук недоступен — панель живёт дальше.
+    try {
+        const wakeWord = await hook('telemetry.wake.dataset');
+        if (wakeWord) renderWakeWord(wakeWord);
+    } catch (error) {
+        if (error instanceof AuthError) throw error;
+        const lastLabeled = $('wake-word-last-labeled');
+        if (lastLabeled) lastLabeled.textContent = 'хук недоступен';
+    }
+}
+
+function renderWakeWord(data) {
+    const stats = data.stats || {};
+    const byLabel = data.byLabel || {};
+    const set = (id, value) => {
+        const element = $(id);
+        if (element) element.textContent = value;
+    };
+
+    set('wake-word-total', stats.totalSamples ?? 0);
+    set('wake-word-tp', byLabel.TP ?? 0);
+    set('wake-word-confuser', byLabel.CONFUSER ?? 0);
+    set('wake-word-speech-neg', byLabel.SPEECH_NEG ?? 0);
+    set('wake-word-noise', byLabel.NOISE ?? 0);
+    set('wake-word-review', stats.reviewQueueCount ?? 0);
+    set('wake-word-discard', byLabel.DISCARD ?? 0);
+    set('wake-word-last-labeled', data.lastLabeledAt ? formatTime(data.lastLabeledAt) : '—');
 }
 
 /* ---------- карточка задачи ---------- */

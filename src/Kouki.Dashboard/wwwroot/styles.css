@@ -642,6 +642,47 @@ textarea { resize: vertical; width: 100%; line-height: 1.5; }
     color: var(--ink);
     margin-top: 4px;
 }
+.wake-word-card {
+    margin: 16px 0;
+}
+.wake-word-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+}
+.wake-word-link {
+    font-size: 12px;
+    color: var(--ink-soft);
+    text-decoration: none;
+    border-bottom: 1px solid var(--line);
+}
+.wake-word-link:hover {
+    color: var(--ink);
+}
+.wake-word-numbers {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+    margin-top: 8px;
+    font-size: 13px;
+    color: var(--ink-soft);
+}
+.wake-word-numbers b {
+    font-weight: 500;
+    color: var(--ink);
+}
+.wake-word-meta,
+.wake-word-hint {
+    margin-top: 8px;
+    font-size: 12px;
+    color: var(--sand-faint);
+}
+.wake-word-hint code {
+    font-family: var(--mono, monospace);
+    font-size: 11px;
+    color: var(--ink-soft);
+}
 
 /* ---------- подвал ---------- */
 
