@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Kouki.Dashboard/Kouki.Dashboard.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Kouki.Dashboard.Tests/Kouki.Dashboard.Tests.csproj" />
+  </Folder>
+</Solution>
