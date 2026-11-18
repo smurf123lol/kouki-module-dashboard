@@ -56,8 +56,6 @@ const state = {
     hookLoadedAt: new Map(),
     // forceFetch — ручное «обновить»: обходит свежесть снимков.
     forceFetch: false,
-    tallyLoadedAt: 0,
-    tallyTelemetry: null,
     tab: 'tasks',
     telemetryHours: 24,
     tag: '',
@@ -147,6 +145,22 @@ async function commandWithConfirm(name, args) {
     });
     if (payload && payload.error) throw new Error(String(payload.error));
     return payload;
+}
+
+// Параметризованные чтения (команды) тоже опрашиваем не чаще DEFAULT_HOOK_TTL_MS:
+// у команд нет ttlMs, поэтому срок жизни снимка задаём тем же дефолтом, что и у хука.
+// Ключ включает имя и аргументы, поэтому `list_actions {taskId: X}` и `{limit: 100}` —
+// разные снимки; мутации и «обновить» идут мимо кэша (state.forceFetch).
+async function commandCached(name, args) {
+    const suffix = JSON.stringify(args || {});
+    const key = hookKey('command:' + name, suffix);
+    const cached = state.hookCache.get(key);
+    const loadedAt = state.hookLoadedAt.get(key) || 0;
+    if (!state.forceFetch && cached && Date.now() - loadedAt < DEFAULT_HOOK_TTL_MS) return cached.data;
+    const data = await command(name, args);
+    state.hookCache.set(key, { etag: null, data: data });
+    state.hookLoadedAt.set(key, Date.now());
+    return data;
 }
 
 async function hook(name, query) {
@@ -310,17 +324,9 @@ async function playPhraseAudio(id) {
 async function refreshTally() {
     // journal.audit читается одним ключом (limit=100) и в сводке, и на вкладке «разбор»:
     // второй вызов берёт тот же снимок из кэша, список не обрезается дефолтом провайдера.
-    // list_telemetry — команда (durable-сессии), кэшируем её на DEFAULT_HOOK_TTL_MS,
-    // чтобы тик раз в секунду не дёргал команду без надобности.
-    const telemetryFresh = !state.forceFetch && state.tallyTelemetry !== null
-        && Date.now() - state.tallyLoadedAt < DEFAULT_HOOK_TTL_MS;
-    const telemetryPromise = telemetryFresh
-        ? Promise.resolve(state.tallyTelemetry)
-        : command('list_telemetry', { hours: 24 }).then((payload) => {
-            state.tallyTelemetry = payload;
-            state.tallyLoadedAt = Date.now();
-            return payload;
-        });
+    // list_telemetry — команда (durable-сессии); commandCached держит её снимок
+    // DEFAULT_HOOK_TTL_MS, чтобы тик раз в секунду не дёргал команду без надобности.
+    const telemetryPromise = commandCached('list_telemetry', { hours: 24 });
 
     const [tasks, questions, audit, reminders, telemetry] = await Promise.allSettled([
         hook('tasks.summary'),
@@ -724,7 +730,7 @@ async function labelRecord(id, label) {
 
 async function loadQuestions() {
     const list = $('questions-list');
-    const payload = await command('list_questions', { limit: 100 });
+    const payload = await commandCached('list_questions', { limit: 100 });
     const questions = Array.isArray(payload.questions) ? payload.questions : [];
     $('questions-meta').textContent = questions.length ? `${questions.length} вопросов` : '';
     setCount('count-questions', questions.length);
@@ -760,7 +766,7 @@ async function loadQuestions() {
 /* ---------- действия ---------- */
 
 async function loadActions(query = '') {
-    const payload = await command('list_actions', { limit: 100, query: query || undefined });
+    const payload = await commandCached('list_actions', { limit: 100, query: query || undefined });
     const actions = Array.isArray(payload.actions) ? payload.actions : [];
     const body = $('actions-table').querySelector('tbody');
     $('actions-meta').textContent = actions.length ? `${actions.length} записей` : (query ? 'Ничего не найдено' : '');
@@ -797,7 +803,7 @@ function formatBytes(bytes) {
 
 async function loadTelemetry() {
     const hours = state.telemetryHours || 24;
-    const telemetry = await command('list_telemetry', { hours });
+    const telemetry = await commandCached('list_telemetry', { hours });
 
     setCount('count-telemetry', telemetry.totals.requests);
     $('telemetry-meta').textContent = `${telemetry.totals.requests} запросов за ${hours} ч · с ${formatTime(telemetry.since)}`;
@@ -854,8 +860,8 @@ async function openTask(id, options = {}) {
 
     const [taskPayload, actionsPayload, classificationsPayload] = await Promise.all([
         command('get_task', { taskId: id }),
-        command('list_actions', { taskId: id, limit: 100 }),
-        command('list_classifications', { taskId: id, limit: 50 }),
+        commandCached('list_actions', { taskId: id, limit: 100 }),
+        commandCached('list_classifications', { taskId: id, limit: 50 }),
     ]);
     const task = taskPayload && taskPayload.task ? taskPayload.task : taskPayload;
     const actions = Array.isArray(actionsPayload.actions) ? actionsPayload.actions : [];

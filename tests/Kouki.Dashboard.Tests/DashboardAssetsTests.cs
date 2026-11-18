@@ -110,7 +110,7 @@ public sealed class DashboardAssetsTests
                  {
                      "BOARD_LIMIT = 500", "POLL_FLOOR_MS = 1000", "DEFAULT_HOOK_TTL_MS = 5000",
                      "MOBILE_BREAKPOINT = 768", "function hookKey(name, suffix)", "state.hookTtl",
-                     "state.hookLoadedAt", "state.forceFetch",
+                     "state.hookLoadedAt", "state.forceFetch", "function commandCached(name, args)",
                      "board-column-collapsed", "data-subtask-toggle", "data-board-status",
                      "data-board-status-id", "task.position", "Подзадач нет",
                      "Введите текст подзадачи.", "Не удалось создать подзадачу.",
@@ -134,6 +134,11 @@ public sealed class DashboardAssetsTests
         Assert.DoesNotContain("AUTO_REFRESH_MS", app, StringComparison.Ordinal);
         Assert.Contains("Date.now() - loadedAt < ttlMs", app, StringComparison.Ordinal);
         Assert.Contains("hookKey(name, suffix)", app, StringComparison.Ordinal);
+        // Команды-чтения кэшируются тем же сроком, что и снимки хуков: тик раз в секунду
+        // не должен каждый раз ходить в /api/command (у команд своего ttlMs нет).
+        Assert.Contains("commandCached('list_questions'", app, StringComparison.Ordinal);
+        Assert.Contains("commandCached('list_actions'", app, StringComparison.Ordinal);
+        Assert.Contains("commandCached('list_telemetry'", app, StringComparison.Ordinal);
     }
 
     [Fact]
