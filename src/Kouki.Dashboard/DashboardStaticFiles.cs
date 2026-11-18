@@ -41,13 +41,26 @@ public static class DashboardStaticFiles
 /// </summary>
 public static class DashboardWebEndpoints
 {
-    /// <summary>Каталог со статикой дашборда: рядом со сборкой или в текущем каталоге.</summary>
+    /// <summary>Каталог со статикой дашборда: в первую очередь рядом со сборкой модуля.</summary>
     /// <returns>Абсолютный путь к <c>wwwroot</c>.</returns>
-    public static string ResolveWebRoot() => new[]
+    /// <remarks>
+    /// В модульном деплое хост не содержит <c>wwwroot</c> дашборда: publish кладёт его рядом
+    /// с DLL модуля (<c>&lt;ModulesPath&gt;/dashboard/0.1.0/wwwroot</c>), и именно этот каталог
+    /// надо отдавать. Каталоги хоста (<see cref="AppContext.BaseDirectory"/>) и текущий
+    /// остаются фолбэком для запуска модуля из своего <c>bin</c>.
+    /// </remarks>
+    public static string ResolveWebRoot()
     {
-        Path.Combine(AppContext.BaseDirectory, "wwwroot"),
-        Path.Combine(Directory.GetCurrentDirectory(), "wwwroot"),
-    }.FirstOrDefault(Directory.Exists) ?? Path.Combine(AppContext.BaseDirectory, "wwwroot");
+        string? moduleDirectory = Path.GetDirectoryName(typeof(DashboardModule).Assembly.Location);
+        string[] candidates =
+        {
+            Path.Combine(moduleDirectory ?? AppContext.BaseDirectory, "wwwroot"),
+            Path.Combine(AppContext.BaseDirectory, "wwwroot"),
+            Path.Combine(Directory.GetCurrentDirectory(), "wwwroot"),
+        };
+
+        return candidates.FirstOrDefault(Directory.Exists) ?? candidates[0];
+    }
 
     /// <summary>Регистрирует эндпоинты дашборда: <c>/</c> и статику с <c>no-cache</c>.</summary>
     /// <param name="endpoints">Построитель эндпоинтов.</param>
@@ -66,7 +79,11 @@ public static class DashboardWebEndpoints
 
         // Дашборд собран без хешей в именах файлов: браузер не должен держать их
         // в эвристическом кэше, иначе после деплоя новый HTML работает со старым скриптом.
-        endpoints.MapFallback(async context =>
+        //
+        // Паттерн задан явно: у fallback по умолчанию `{*path:nonfile}`, и пути с расширением
+        // (`/app.js`, `/styles.css`, `/telemetry/review.js`) в него не попадают — в модульном
+        // деплое они отдавались 404-й, хотя файлы лежат рядом со сборкой.
+        endpoints.MapFallback("/{**path}", async context =>
         {
             string path = context.Request.Path.Value?.TrimStart('/') ?? string.Empty;
             if (path.Length == 0)
@@ -75,8 +92,11 @@ public static class DashboardWebEndpoints
                 return;
             }
 
-            string full = Path.GetFullPath(Path.Combine(root, path));
-            string rootPrefix = Path.GetFullPath(root) + Path.DirectorySeparatorChar;
+            string rootFull = Path.GetFullPath(root);
+            string full = Path.GetFullPath(Path.Combine(rootFull, path));
+            string rootPrefix = rootFull.EndsWith(Path.DirectorySeparatorChar)
+                ? rootFull
+                : rootFull + Path.DirectorySeparatorChar;
             if (!full.StartsWith(rootPrefix, StringComparison.Ordinal) || !File.Exists(full))
             {
                 context.Response.StatusCode = Microsoft.AspNetCore.Http.StatusCodes.Status404NotFound;

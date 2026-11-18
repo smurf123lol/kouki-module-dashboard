@@ -23,7 +23,6 @@
     <Content Include="wwwroot\**" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="$(KoukiRoot)\Kouki.PluginHost\Kouki.PluginHost.csproj" />
     <ProjectReference Include="$(KoukiRoot)\Kouki.Kagedama.Contracts\Kouki.Kagedama.Contracts.csproj" />
-    <ProjectReference Include="$(KoukiRoot)\Kouki.Kagedama.Transport\Kouki.Kagedama.Transport.csproj" />
   </ItemGroup>
 
   <ItemGroup>
