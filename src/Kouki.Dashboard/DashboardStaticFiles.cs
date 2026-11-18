@@ -2,6 +2,8 @@
 // тестов, которые поднимают настоящий Kestrel. Иначе тест проверяет копию настроек,
 // а не то, что реально отдаётся браузеру (ревью хотфикса T78, 02.11).
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Extensions.FileProviders;
 
@@ -32,4 +34,123 @@ public static class DashboardStaticFiles
             OnPrepareResponse = context => context.Context.Response.Headers.CacheControl = CacheControl,
         });
     }
+}
+
+/// <summary>
+/// Веб-модуль дашборда: статика отдаётся эндпоинтами модуля, а не хоста.
+/// </summary>
+public static class DashboardWebEndpoints
+{
+    /// <summary>Каталог со статикой дашборда: рядом со сборкой или в текущем каталоге.</summary>
+    /// <returns>Абсолютный путь к <c>wwwroot</c>.</returns>
+    public static string ResolveWebRoot() => new[]
+    {
+        Path.Combine(AppContext.BaseDirectory, "wwwroot"),
+        Path.Combine(Directory.GetCurrentDirectory(), "wwwroot"),
+    }.FirstOrDefault(Directory.Exists) ?? Path.Combine(AppContext.BaseDirectory, "wwwroot");
+
+    /// <summary>Регистрирует эндпоинты дашборда: <c>/</c> и статику с <c>no-cache</c>.</summary>
+    /// <param name="endpoints">Построитель эндпоинтов.</param>
+    /// <param name="webRoot">Каталог статики; <c>null</c> — рядом со сборкой модуля.</param>
+    /// <returns>Тот же построитель.</returns>
+    public static Microsoft.AspNetCore.Routing.IEndpointRouteBuilder MapDashboardStaticFiles(
+        this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints,
+        string? webRoot = null)
+    {
+        ArgumentNullException.ThrowIfNull(endpoints);
+
+        string root = webRoot ?? ResolveWebRoot();
+
+        endpoints.MapGet("/", () => Serve(root, "index.html"));
+        endpoints.MapGet("/favicon.ico", () => Serve(root, "favicon.svg", "image/svg+xml"));
+
+        // Дашборд собран без хешей в именах файлов: браузер не должен держать их
+        // в эвристическом кэше, иначе после деплоя новый HTML работает со старым скриптом.
+        endpoints.MapFallback(async context =>
+        {
+            string path = context.Request.Path.Value?.TrimStart('/') ?? string.Empty;
+            if (path.Length == 0)
+            {
+                await Serve(root, "index.html").ExecuteAsync(context).ConfigureAwait(false);
+                return;
+            }
+
+            string full = Path.GetFullPath(Path.Combine(root, path));
+            string rootPrefix = Path.GetFullPath(root) + Path.DirectorySeparatorChar;
+            if (!full.StartsWith(rootPrefix, StringComparison.Ordinal) || !File.Exists(full))
+            {
+                context.Response.StatusCode = Microsoft.AspNetCore.Http.StatusCodes.Status404NotFound;
+                return;
+            }
+
+            context.Response.Headers.CacheControl = DashboardStaticFiles.CacheControl;
+            context.Response.ContentType = FileContentType(full);
+            await context.Response.SendFileAsync(full).ConfigureAwait(false);
+        });
+
+        return endpoints;
+    }
+
+    private static Microsoft.AspNetCore.Http.IResult Serve(string root, string fileName, string? contentType = null)
+    {
+        string full = Path.Combine(root, fileName);
+        if (!File.Exists(full))
+        {
+            return Microsoft.AspNetCore.Http.Results.NotFound();
+        }
+
+        string type = contentType ?? FileContentType(full);
+        return new NoCacheFileResult(full, type);
+    }
+
+    private static string FileContentType(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".html" => "text/html; charset=utf-8",
+        ".js" => "text/javascript; charset=utf-8",
+        ".css" => "text/css; charset=utf-8",
+        ".svg" => "image/svg+xml",
+        ".json" => "application/json; charset=utf-8",
+        ".png" => "image/png",
+        ".ico" => "image/x-icon",
+        _ => "application/octet-stream",
+    };
+
+    private sealed class NoCacheFileResult(string path, string contentType) : Microsoft.AspNetCore.Http.IResult
+    {
+        public async Task ExecuteAsync(Microsoft.AspNetCore.Http.HttpContext context)
+        {
+            context.Response.Headers.CacheControl = DashboardStaticFiles.CacheControl;
+            context.Response.ContentType = contentType;
+            await context.Response.SendFileAsync(path).ConfigureAwait(false);
+        }
+    }
+}
+
+/// <summary>
+/// Веб-модуль дашборда: статика на <c>/</c> и <c>/telemetry/*</c>.
+/// </summary>
+public sealed class DashboardModule : Kouki.PluginHost.IKoukiWebModule
+{
+    /// <inheritdoc />
+    public string Id => "dashboard";
+
+    /// <inheritdoc />
+    public Version Version => new(0, 1, 0);
+
+    /// <inheritdoc />
+    public int ApiVersion => Kouki.Kagedama.Contracts.Modules.KoukiModuleContract.Version;
+
+    /// <inheritdoc />
+    public IReadOnlyCollection<System.Reflection.Assembly> CommandAssemblies { get; } =
+        Array.Empty<System.Reflection.Assembly>();
+
+    /// <inheritdoc />
+    public void ConfigureServices(Microsoft.Extensions.DependencyInjection.IServiceCollection services)
+    {
+        // Дашборду сервисы не нужны: только статика.
+    }
+
+    /// <inheritdoc />
+    public void MapEndpoints(Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints)
+        => endpoints.MapDashboardStaticFiles();
 }
