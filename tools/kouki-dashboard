@@ -10,8 +10,26 @@ SUB_ACTION="${2:-}"
 if [[ "$ACTION" == "homarr" && "$SUB_ACTION" == "export" ]]; then
     URL="${KOUKI_API_URL:-http://127.0.0.1:5300}/api/dashboard/homarr/board"
     TOKEN="${KOUKI_API_TOKEN:-kouki-demo}"
+    OUTPUT=""
 
-    curl -s -f -H "Authorization: Bearer $TOKEN" "$URL"
+    shift 2 || true
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -o|--output)
+                OUTPUT="$2"
+                shift 2
+                ;;
+            *)
+                shift
+                ;;
+        esac
+    done
+
+    if [[ -n "$OUTPUT" ]]; then
+        curl -s -f -H "Authorization: Bearer $TOKEN" "$URL" -o "$OUTPUT"
+    else
+        curl -s -f -H "Authorization: Bearer $TOKEN" "$URL"
+    fi
     exit 0
 fi
 

@@ -87,7 +87,7 @@ public sealed class DashboardPresenter
                 ["poll"] = descriptor.InitContext?["poll"]?.GetValue<bool>() ?? true,
                 ["ttlMs"] = descriptor.TtlMs,
                 ["card"] = descriptor.InitContext?["card"]?.DeepClone(),
-                ["data"] = data,
+                ["data"] = data?.DeepClone(),
             });
         }
 
@@ -121,7 +121,7 @@ public sealed class DashboardPresenter
             ["poll"] = descriptor.InitContext?["poll"]?.GetValue<bool>() ?? true,
             ["ttlMs"] = descriptor.TtlMs,
             ["card"] = descriptor.InitContext?["card"]?.DeepClone(),
-            ["data"] = data,
+            ["data"] = data?.DeepClone(),
         };
     }
 
@@ -179,13 +179,13 @@ public sealed class DashboardPresenter
             if (_registry != null)
             {
                 HookEnvelope envelope = await _registry.ReadAsync(hookName, HookCallers.Host, query, ct).ConfigureAwait(false);
-                return envelope.Data;
+                return envelope.Data?.DeepClone() as JsonObject;
             }
 
             if (_reader != null)
             {
                 HookEnvelope envelope = await _reader.ReadAsync(hookName, query, ct).ConfigureAwait(false);
-                return envelope.Data;
+                return envelope.Data?.DeepClone() as JsonObject;
             }
         }
         catch (Exception ex)
