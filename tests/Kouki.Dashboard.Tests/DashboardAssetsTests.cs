@@ -94,6 +94,7 @@ public sealed class DashboardAssetsTests
                      ".widget-refresh", ".ac-card", ".ac-textblock", ".ac-columnset",
                      ".ac-column", ".ac-factset", ".ac-fact-row", ".ac-fact-title",
                      ".ac-fact-value", ".ac-container", ".ac-actions", ".ac-action-btn",
+                     ".size-compact", ".size-standard", ".size-wide", ".size-full",
                  })
         {
             Assert.Contains(token, css, StringComparison.Ordinal);

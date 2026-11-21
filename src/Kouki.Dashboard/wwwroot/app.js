@@ -354,9 +354,11 @@ async function loadWidgetsDeck(force = false) {
         container.innerHTML = '';
         for (const widget of widgets) {
             if (widget.card) {
+                const size = widget.size || 'standard';
                 const widgetWrapper = document.createElement('div');
-                widgetWrapper.className = 'widget-item';
+                widgetWrapper.className = `widget-item size-${size}`;
                 widgetWrapper.dataset.widgetId = widget.id;
+                widgetWrapper.dataset.size = size;
 
                 const head = document.createElement('div');
                 head.className = 'widget-head';

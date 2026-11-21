@@ -30,6 +30,9 @@ public sealed class DashboardPresenterTests
         Assert.Equal("Сводка задач", widget["title"]!.GetValue<string>());
         Assert.True(widget["poll"]!.GetValue<bool>());
         Assert.Equal(5000, widget["ttlMs"]!.GetValue<int>());
+        Assert.Equal("standard", widget["size"]!.GetValue<string>());
+        Assert.Equal(4, widget["width"]!.GetValue<int>());
+        Assert.Equal(4, widget["height"]!.GetValue<int>());
         Assert.NotNull(widget["card"]);
         Assert.NotNull(widget["data"]);
         Assert.Equal(42, widget["data"]!["total"]!.GetValue<int>());
@@ -65,6 +68,8 @@ public sealed class DashboardPresenterTests
         JsonObject item = Assert.IsType<JsonObject>(items[0]);
         Assert.Equal("tasks.summary", item["id"]!.GetValue<string>());
         Assert.Equal("adaptive-card", item["kind"]!.GetValue<string>());
+        Assert.Equal(4, item["width"]!.GetValue<int>());
+        Assert.Equal(4, item["height"]!.GetValue<int>());
         Assert.Equal("/api/dashboard/widgets/tasks.summary", item["options"]!["endpoint"]!.GetValue<string>());
     }
 
@@ -177,6 +182,57 @@ public sealed class DashboardPresenterTests
                 TtlMs: 5000,
                 Data: data);
 
+            return ValueTask.FromResult(envelope);
+        }
+    }
+
+    [Theory]
+    [InlineData("compact", 4, 3)]
+    [InlineData("standard", 4, 4)]
+    [InlineData("wide", 6, 4)]
+    [InlineData("full", 12, 6)]
+    public async Task Widget_dimensions_are_derived_from_size_type(string sizeType, int expectedWidth, int expectedHeight)
+    {
+        var stubRegistry = new CustomSizeStubHookRegistry(sizeType);
+        var presenter = new DashboardPresenter(registry: stubRegistry);
+
+        JsonObject? widget = await presenter.GetWidgetAsync("custom.widget");
+        Assert.NotNull(widget);
+        Assert.Equal(sizeType, widget["size"]!.GetValue<string>());
+        Assert.Equal(expectedWidth, widget["width"]!.GetValue<int>());
+        Assert.Equal(expectedHeight, widget["height"]!.GetValue<int>());
+
+        JsonObject board = await presenter.GetHomarrBoardAsync();
+        JsonObject item = Assert.IsType<JsonObject>(Assert.IsType<JsonArray>(board["items"])[0]);
+        Assert.Equal(expectedWidth, item["width"]!.GetValue<int>());
+        Assert.Equal(expectedHeight, item["height"]!.GetValue<int>());
+    }
+
+    private sealed class CustomSizeStubHookRegistry(string size) : IHookRegistry
+    {
+        public IReadOnlyList<HookDescriptor> Descriptors { get; } = new[]
+        {
+            new HookDescriptor(
+                "custom.widget",
+                "custom",
+                1,
+                HookMode.Snapshot,
+                TtlMs: 5000,
+                HookAuth.Host,
+                new[] { HookCallers.Host },
+                InitContext: new JsonObject
+                {
+                    ["title"] = "Кастомный виджет",
+                    ["target"] = "dashboard",
+                    ["size"] = size,
+                    ["card"] = new JsonObject { ["type"] = "AdaptiveCard" },
+                }),
+        };
+
+        public ValueTask<HookEnvelope> ReadAsync(string hook, string caller, HookQuery query, CancellationToken cancellationToken)
+        {
+            var envelope = new HookEnvelope(
+                hook, "custom", 1, HookMode.Snapshot, DateTimeOffset.UtcNow, 1, null, false, 5000, new JsonObject());
             return ValueTask.FromResult(envelope);
         }
     }

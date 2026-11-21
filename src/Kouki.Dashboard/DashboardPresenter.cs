@@ -79,6 +79,7 @@ public sealed class DashboardPresenter
         foreach (HookDescriptor descriptor in widgetDescriptors)
         {
             JsonObject? data = await ReadHookDataAsync(descriptor.Name, force, ct).ConfigureAwait(false);
+            var (size, width, height) = ResolveWidgetDimensions(descriptor.InitContext);
 
             widgets.Add(new JsonObject
             {
@@ -86,6 +87,9 @@ public sealed class DashboardPresenter
                 ["title"] = descriptor.InitContext?["title"]?.GetValue<string>() ?? descriptor.Name,
                 ["poll"] = descriptor.InitContext?["poll"]?.GetValue<bool>() ?? true,
                 ["ttlMs"] = descriptor.TtlMs,
+                ["size"] = size,
+                ["width"] = width,
+                ["height"] = height,
                 ["card"] = descriptor.InitContext?["card"]?.DeepClone(),
                 ["data"] = data?.DeepClone(),
             });
@@ -113,6 +117,7 @@ public sealed class DashboardPresenter
         }
 
         JsonObject? data = await ReadHookDataAsync(descriptor.Name, force, ct).ConfigureAwait(false);
+        var (size, width, height) = ResolveWidgetDimensions(descriptor.InitContext);
 
         return new JsonObject
         {
@@ -120,6 +125,9 @@ public sealed class DashboardPresenter
             ["title"] = descriptor.InitContext?["title"]?.GetValue<string>() ?? descriptor.Name,
             ["poll"] = descriptor.InitContext?["poll"]?.GetValue<bool>() ?? true,
             ["ttlMs"] = descriptor.TtlMs,
+            ["size"] = size,
+            ["width"] = width,
+            ["height"] = height,
             ["card"] = descriptor.InitContext?["card"]?.DeepClone(),
             ["data"] = data?.DeepClone(),
         };
@@ -141,12 +149,14 @@ public sealed class DashboardPresenter
             if (node is JsonObject widget)
             {
                 string id = widget["id"]?.GetValue<string>() ?? string.Empty;
+                int width = widget["width"]?.GetValue<int>() ?? 4;
+                int height = widget["height"]?.GetValue<int>() ?? 4;
                 items.Add(new JsonObject
                 {
                     ["id"] = id,
                     ["kind"] = "adaptive-card",
-                    ["width"] = 6,
-                    ["height"] = 4,
+                    ["width"] = width,
+                    ["height"] = height,
                     ["options"] = new JsonObject
                     {
                         ["poll"] = widget["poll"]?.GetValue<bool>() ?? true,
@@ -194,5 +204,24 @@ public sealed class DashboardPresenter
         }
 
         return null;
+    }
+
+    private static (string Size, int Width, int Height) ResolveWidgetDimensions(JsonObject? initContext)
+    {
+        string size = initContext?["size"]?.GetValue<string>() ?? "standard";
+        int width = size switch
+        {
+            "compact" => 4,
+            "wide" => 6,
+            "full" => 12,
+            _ => 4,
+        };
+        int height = size switch
+        {
+            "compact" => 3,
+            "full" => 6,
+            _ => 4,
+        };
+        return (size, width, height);
     }
 }
