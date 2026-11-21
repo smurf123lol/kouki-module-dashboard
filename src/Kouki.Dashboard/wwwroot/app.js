@@ -54,6 +54,7 @@ const state = {
     // ttl и время загрузки считаем по тому же ключу, что и кэш.
     hookTtl: new Map(),
     hookLoadedAt: new Map(),
+    hookNoPoll: new Map(),
     // forceFetch — ручное «обновить»: обходит свежесть снимков.
     forceFetch: false,
     tab: 'tasks',
@@ -174,6 +175,9 @@ async function hook(name, query) {
     const key = hookKey(name, suffix);
 
     const cached = state.hookCache.get(key);
+    // Если опрос отключён (poll: false) и это не ручной force-запрос, отдаём кэш
+    if (!state.forceFetch && state.hookNoPoll.get(name) && cached) return cached.data;
+
     const loadedAt = state.hookLoadedAt.get(key) || 0;
     const ttlMs = state.hookTtl.get(key) || DEFAULT_HOOK_TTL_MS;
     // Свежий снимок не перезапрашиваем: интервал опроса задаёт ttlMs головы конверта.
@@ -181,11 +185,28 @@ async function hook(name, query) {
 
     const headers = {};
     if (state.token) headers.Authorization = 'Bearer ' + state.token;
+    if (state.forceFetch) headers['Cache-Control'] = 'no-cache';
     // Условный GET: ядро отдаёт ETag по голове конверта (hook|version|mode|seq|cursor|hasMore),
     // повторный тик получает 304 и берёт прошлые данные того же ключа.
-    if (cached && cached.etag) headers['If-None-Match'] = cached.etag;
+    if (cached && cached.etag && !state.forceFetch) headers['If-None-Match'] = cached.etag;
 
-    const response = await fetch('/api/hooks/' + encodeURIComponent(name) + (suffix ? '?' + suffix : ''), { headers });
+    let response;
+    // Сначала опрашиваем презентер виджетов дашборда (T164 П4/П5)
+    let widgetUrl = '/api/dashboard/widgets/' + encodeURIComponent(name);
+    const widgetParams = new URLSearchParams(suffix);
+    if (state.forceFetch) widgetParams.set('force', 'true');
+    const widgetQuery = widgetParams.toString();
+    if (widgetQuery) widgetUrl += '?' + widgetQuery;
+
+    try {
+        response = await fetch(widgetUrl, { headers });
+        if (response.status === 404) {
+            response = await fetch('/api/hooks/' + encodeURIComponent(name) + (suffix ? '?' + suffix : ''), { headers });
+        }
+    } catch {
+        response = await fetch('/api/hooks/' + encodeURIComponent(name) + (suffix ? '?' + suffix : ''), { headers });
+    }
+
     if (response.status === 304 && cached) {
         state.hookLoadedAt.set(key, Date.now());
         return cached.data;
@@ -207,6 +228,10 @@ async function hook(name, query) {
     state.hookTtl.set(key, Number.isFinite(headTtl) && headTtl > 0
         ? Math.max(headTtl, POLL_FLOOR_MS)
         : DEFAULT_HOOK_TTL_MS);
+
+    if (envelope && envelope.poll === false) {
+        state.hookNoPoll.set(name, true);
+    }
     return data;
 }
 
@@ -316,6 +341,258 @@ async function playPhraseAudio(id) {
             return;
         }
         setStatus('Не удалось загрузить запись.');
+    }
+}
+
+/* ---------- adaptive cards & виджеты дашборда (T164 П5) ---------- */
+
+function evalTemplate(template, context) {
+    if (!template || typeof template !== 'string') return template;
+    return template.replace(/\$\{([^}]+)\}/g, (_, expr) => {
+        expr = expr.trim();
+        const ifMatch = expr.match(/^if\((.+),\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]\)$/);
+        if (ifMatch) {
+            const condition = evalCondition(ifMatch[1], context);
+            return condition ? ifMatch[2] : ifMatch[3];
+        }
+        const val = resolvePath(context, expr);
+        return val !== undefined && val !== null ? String(val) : '';
+    });
+}
+
+function resolvePath(obj, path) {
+    if (!obj || !path) return undefined;
+    const parts = path.split('.');
+    let curr = obj;
+    for (const part of parts) {
+        if (curr == null) return undefined;
+        curr = curr[part];
+    }
+    return curr;
+}
+
+function evalCondition(expr, context) {
+    expr = expr.trim();
+    if (expr.includes('==')) {
+        const [left, right] = expr.split('==').map(s => s.trim());
+        const leftVal = resolvePath(context, left);
+        const rightVal = right === 'null' ? null : right.replace(/['"]/g, '');
+        return leftVal == rightVal;
+    }
+    if (expr.includes('>')) {
+        const [left, right] = expr.split('>').map(s => s.trim());
+        const leftVal = Number(resolvePath(context, left) || 0);
+        const rightVal = Number(right);
+        return leftVal > rightVal;
+    }
+    return Boolean(resolvePath(context, expr));
+}
+
+function renderAdaptiveCard(card, data) {
+    const container = document.createElement('div');
+    container.className = 'ac-card';
+
+    if (Array.isArray(card.body)) {
+        renderElements(card.body, data, container);
+    }
+
+    if (Array.isArray(card.actions) && card.actions.length > 0) {
+        const actionsDiv = document.createElement('div');
+        actionsDiv.className = 'ac-actions';
+        for (const action of card.actions) {
+            const btn = renderAction(action, data);
+            if (btn) actionsDiv.appendChild(btn);
+        }
+        container.appendChild(actionsDiv);
+    }
+
+    return container;
+}
+
+function renderElements(elements, data, parent) {
+    for (const element of elements) {
+        if (element.$when) {
+            const condStr = element.$when.replace(/^\$\{/, '').replace(/\}$/, '');
+            if (!evalCondition(condStr, data)) {
+                continue;
+            }
+        }
+
+        if (element.$data) {
+            const path = element.$data.replace(/^\$\{/, '').replace(/\}$/, '');
+            const items = resolvePath(data, path);
+            if (Array.isArray(items)) {
+                for (const item of items) {
+                    if (Array.isArray(element.items)) {
+                        const itemContainer = document.createElement('div');
+                        itemContainer.className = 'ac-container-item' + (element.separator ? ' ac-separator' : '');
+                        renderElements(element.items, item, itemContainer);
+                        parent.appendChild(itemContainer);
+                    }
+                }
+            }
+            continue;
+        }
+
+        const rendered = renderElement(element, data);
+        if (rendered) parent.appendChild(rendered);
+    }
+}
+
+function renderElement(el, data) {
+    switch (el.type) {
+        case 'TextBlock': {
+            const p = document.createElement('div');
+            p.className = 'ac-textblock'
+                + (el.weight === 'Bolder' ? ' bolder' : '')
+                + (el.isSubtle ? ' subtle' : '')
+                + (el.size ? ' size-' + el.size.toLowerCase() : '');
+            let text = evalTemplate(el.text, data);
+            text = text.replace(/\{\{DATE\(([^,]+),\s*[^)]+\)\}\}/g, (_, d) => {
+                const val = evalTemplate(d, data);
+                try { return new Date(val).toLocaleDateString('ru-RU'); } catch { return val; }
+            });
+            text = text.replace(/\{\{TIME\(([^)]+)\)\}\}/g, (_, d) => {
+                const val = evalTemplate(d, data);
+                try { return new Date(val).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }); } catch { return val; }
+            });
+            p.textContent = text;
+            if (el.color) {
+                const evaluatedColor = evalTemplate(el.color, data);
+                p.classList.add('color-' + evaluatedColor.toLowerCase());
+            }
+            return p;
+        }
+        case 'ColumnSet': {
+            const set = document.createElement('div');
+            set.className = 'ac-columnset';
+            if (Array.isArray(el.columns)) {
+                for (const col of el.columns) {
+                    const colDiv = document.createElement('div');
+                    colDiv.className = 'ac-column' + (col.width === 'stretch' ? ' stretch' : ' auto');
+                    if (Array.isArray(col.items)) {
+                        renderElements(col.items, data, colDiv);
+                    }
+                    set.appendChild(colDiv);
+                }
+            }
+            return set;
+        }
+        case 'FactSet': {
+            const table = document.createElement('div');
+            table.className = 'ac-factset';
+            if (Array.isArray(el.facts)) {
+                for (const fact of el.facts) {
+                    const row = document.createElement('div');
+                    row.className = 'ac-fact-row';
+                    row.innerHTML = `<span class="ac-fact-title">${esc(evalTemplate(fact.title, data))}</span>`
+                        + `<span class="ac-fact-value">${esc(evalTemplate(fact.value, data))}</span>`;
+                    table.appendChild(row);
+                }
+            }
+            return table;
+        }
+        case 'Container': {
+            const cont = document.createElement('div');
+            cont.className = 'ac-container' + (el.style ? ' style-' + el.style : '') + (el.separator ? ' ac-separator' : '');
+            if (Array.isArray(el.items)) {
+                renderElements(el.items, data, cont);
+            }
+            return cont;
+        }
+        case 'ActionSet': {
+            const set = document.createElement('div');
+            set.className = 'ac-actions';
+            if (Array.isArray(el.actions)) {
+                for (const act of el.actions) {
+                    const btn = renderAction(act, data);
+                    if (btn) set.appendChild(btn);
+                }
+            }
+            return set;
+        }
+        default:
+            return null;
+    }
+}
+
+function renderAction(action, data) {
+    if (action.type === 'Action.Execute') {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn ac-action-btn';
+        btn.textContent = action.title || action.verb || 'Выполнить';
+        btn.addEventListener('click', async (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            await handleActionExecute(action.verb, action.data, data);
+        });
+        return btn;
+    }
+    if (action.type === 'Action.OpenUrl') {
+        const a = document.createElement('a');
+        a.className = 'btn ac-action-btn ac-action-link';
+        a.textContent = action.title || 'Открыть';
+        a.href = evalTemplate(action.url, data);
+        return a;
+    }
+    return null;
+}
+
+async function handleActionExecute(verb, actionData, rootData) {
+    const payload = {};
+    if (actionData && typeof actionData === 'object') {
+        for (const [k, v] of Object.entries(actionData)) {
+            payload[k] = typeof v === 'string' ? evalTemplate(v, rootData) : v;
+        }
+    }
+    try {
+        await command(verb, payload);
+        await reload({ force: true });
+    } catch (err) {
+        showBanner('Ошибка действия: ' + err.message);
+    }
+}
+
+async function loadWidgetsDeck() {
+    const container = $('widgets-deck');
+    if (!container) return;
+
+    try {
+        const headers = {};
+        if (state.token) headers.Authorization = 'Bearer ' + state.token;
+        if (state.forceFetch) headers['Cache-Control'] = 'no-cache';
+        const url = '/api/dashboard/widgets' + (state.forceFetch ? '?force=true' : '');
+        const res = await fetch(url, { headers });
+        if (!res.ok) return;
+
+        const json = await res.json();
+        const widgets = json.widgets || [];
+        if (widgets.length === 0) {
+            container.hidden = true;
+            return;
+        }
+
+        container.hidden = false;
+        container.innerHTML = '';
+        for (const widget of widgets) {
+            if (widget.card) {
+                const cardEl = renderAdaptiveCard(widget.card, widget.data || {});
+                const widgetWrapper = document.createElement('div');
+                widgetWrapper.className = 'widget-item';
+                widgetWrapper.dataset.widgetId = widget.id;
+
+                const head = document.createElement('div');
+                head.className = 'widget-head';
+                head.innerHTML = `<span class="widget-title">${esc(widget.title)}</span>`
+                    + `<button class="btn icon widget-refresh" data-widget-refresh="${esc(widget.id)}" title="Обновить виджет">↻</button>`;
+                widgetWrapper.appendChild(head);
+                widgetWrapper.appendChild(cardEl);
+                container.appendChild(widgetWrapper);
+            }
+        }
+    } catch {
+        // Ошибки виджетов не ломают работу основных вкладок
     }
 }
 
@@ -1043,6 +1320,7 @@ async function reload(options = {}) {
     state.forceFetch = force;
     try {
         showBanner('');
+        await loadWidgetsDeck();
         await refreshTally();
 
         // Пока в поле ввода печатают или карточку тащат, списки не трогаем: обновим
@@ -1082,6 +1360,16 @@ async function ping() {
 /* ---------- события ---------- */
 
 document.addEventListener('click', async (event) => {
+    const widgetRefresh = closestOf(event.target, '[data-widget-refresh]');
+    if (widgetRefresh) {
+        const widgetId = widgetRefresh.dataset.widgetRefresh;
+        await withFreshData(async () => {
+            await hook(widgetId, { force: true });
+            await loadWidgetsDeck();
+        });
+        return;
+    }
+
     // Чип тега живёт внутри карточки задачи: сначала он, иначе клик по тегу откроет задачу.
     const tagChip = closestOf(event.target, '[data-tag]');
     if (tagChip) {

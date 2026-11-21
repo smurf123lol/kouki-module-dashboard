@@ -810,3 +810,90 @@ textarea { resize: vertical; width: 100%; line-height: 1.5; }
     margin-top: 20px;
 }
 
+/* ---------- adaptive cards & widgets deck (T164 П5) ---------- */
+.widgets-deck {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 16px;
+    margin: 16px 20px 24px 20px;
+}
+.widget-item {
+    background: var(--paper-2);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    padding: 14px;
+}
+.widget-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 12px;
+    border-bottom: 1px solid var(--sand-faint);
+    padding-bottom: 6px;
+}
+.widget-title {
+    font-weight: 600;
+    font-size: 14px;
+    color: var(--sand);
+}
+.widget-refresh {
+    font-size: 14px;
+    padding: 2px 6px;
+}
+.ac-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.ac-textblock.bolder { font-weight: bold; }
+.ac-textblock.subtle { color: var(--sand-dim); }
+.ac-textblock.size-medium { font-size: 14px; }
+.ac-textblock.size-extralarge { font-size: 26px; line-height: 1.1; }
+.ac-textblock.size-small { font-size: 11px; }
+.ac-textblock.color-attention { color: var(--bad); }
+.ac-textblock.color-accent { color: var(--vermilion); }
+.ac-textblock.color-good { color: var(--moss); }
+.ac-columnset {
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+}
+.ac-column.stretch { flex: 1; }
+.ac-column.auto { flex: 0 0 auto; }
+.ac-factset {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.ac-fact-row {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+}
+.ac-fact-title { color: var(--sand-dim); margin-right: 8px; }
+.ac-fact-value { font-weight: 600; }
+.ac-container.style-warning {
+    background: rgba(228, 103, 74, 0.15);
+    border-left: 3px solid var(--bad);
+    padding: 6px 10px;
+    border-radius: 2px;
+}
+.ac-container-item {
+    padding: 6px 0;
+}
+.ac-separator {
+    border-top: 1px dashed var(--sand-faint);
+    margin-top: 6px;
+    padding-top: 6px;
+}
+.ac-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 10px;
+}
+.ac-action-btn {
+    font-size: 12px;
+    padding: 4px 10px;
+}
+
+
