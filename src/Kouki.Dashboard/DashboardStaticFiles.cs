@@ -78,6 +78,10 @@ public static class DashboardWebEndpoints
         endpoints.MapGet("/", () => Serve(root, "index.html"));
         endpoints.MapGet("/favicon.ico", () => Serve(root, "favicon.svg", "image/svg+xml"));
 
+        // Маршруты для отдачи отдельных тайлов виджетов (для Homarr iframe и изолированного просмотра)
+        endpoints.MapGet("/widget/{**id}", () => Serve(root, "index.html"));
+        endpoints.MapGet("/embed/{**id}", () => Serve(root, "index.html"));
+
         // Эндпоинты презентера дашборда (T164 П4): агрегируют виджеты из внутренней шины хуков.
         endpoints.MapGet("/api/dashboard/widgets", async (
             Microsoft.AspNetCore.Http.HttpContext context,
@@ -89,6 +93,15 @@ public static class DashboardWebEndpoints
 
             var widgets = await presenter.GetWidgetsAsync(force, ct).ConfigureAwait(false);
             return Microsoft.AspNetCore.Http.Results.Ok(widgets);
+        });
+
+        endpoints.MapGet("/api/dashboard/tiles", async (
+            Microsoft.AspNetCore.Http.HttpContext context,
+            CancellationToken ct) =>
+        {
+            DashboardPresenter presenter = ResolvePresenter(context);
+            var tiles = await presenter.GetTilesAsync(ct).ConfigureAwait(false);
+            return Microsoft.AspNetCore.Http.Results.Ok(tiles);
         });
 
         endpoints.MapGet("/api/dashboard/widgets/{**id}", async (

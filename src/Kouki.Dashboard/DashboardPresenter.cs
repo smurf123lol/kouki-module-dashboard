@@ -157,11 +157,14 @@ public sealed class DashboardPresenter
                     ["kind"] = "adaptive-card",
                     ["width"] = width,
                     ["height"] = height,
+                    ["tileUrl"] = $"/widget/{id}",
+                    ["embedUrl"] = $"/widget/{id}",
                     ["options"] = new JsonObject
                     {
                         ["poll"] = widget["poll"]?.GetValue<bool>() ?? true,
                         ["card"] = widget["card"]?.DeepClone(),
                         ["endpoint"] = $"/api/dashboard/widgets/{id}",
+                        ["embedUrl"] = $"/widget/{id}",
                     },
                 });
             }
@@ -178,6 +181,41 @@ public sealed class DashboardPresenter
             },
             ["widgets"] = widgets.DeepClone(),
             ["items"] = items,
+        };
+    }
+
+    /// <summary>
+    /// Возвращает метаданные доступных тайлов (каждый хук как отдельный виджет) для встраивания.
+    /// </summary>
+    public async Task<JsonObject> GetTilesAsync(CancellationToken ct = default)
+    {
+        JsonObject widgetsContainer = await GetWidgetsAsync(force: false, ct).ConfigureAwait(false);
+        JsonArray widgets = widgetsContainer["widgets"] as JsonArray ?? new JsonArray();
+        JsonArray tiles = new();
+
+        foreach (JsonNode? node in widgets)
+        {
+            if (node is JsonObject w)
+            {
+                string id = w["id"]?.GetValue<string>() ?? string.Empty;
+                tiles.Add(new JsonObject
+                {
+                    ["id"] = id,
+                    ["title"] = w["title"]?.GetValue<string>() ?? id,
+                    ["size"] = w["size"]?.GetValue<string>() ?? "standard",
+                    ["width"] = w["width"]?.GetValue<int>() ?? 4,
+                    ["height"] = w["height"]?.GetValue<int>() ?? 4,
+                    ["tileUrl"] = $"/widget/{id}",
+                    ["embedUrl"] = $"/widget/{id}",
+                    ["queryUrl"] = $"/?widget={id}",
+                    ["endpoint"] = $"/api/dashboard/widgets/{id}",
+                });
+            }
+        }
+
+        return new JsonObject
+        {
+            ["tiles"] = tiles,
         };
     }
 

@@ -112,6 +112,17 @@ public sealed class DashboardPresenterTests
         Assert.Equal(HttpStatusCode.OK, boardRes.StatusCode);
         JsonObject? boardJson = JsonNode.Parse(await boardRes.Content.ReadAsStringAsync()) as JsonObject;
         Assert.Equal("Kouki Dashboard", boardJson?["name"]!.GetValue<string>());
+
+        // 4. GET /api/dashboard/tiles
+        using HttpResponseMessage tilesRes = await client.GetAsync("/api/dashboard/tiles");
+        Assert.Equal(HttpStatusCode.OK, tilesRes.StatusCode);
+        JsonObject? tilesJson = JsonNode.Parse(await tilesRes.Content.ReadAsStringAsync()) as JsonObject;
+        JsonArray tilesArr = Assert.IsType<JsonArray>(tilesJson?["tiles"]);
+        Assert.Single(tilesArr);
+        JsonObject tile = Assert.IsType<JsonObject>(tilesArr[0]);
+        Assert.Equal("tasks.summary", tile["id"]!.GetValue<string>());
+        Assert.Equal("/widget/tasks.summary", tile["tileUrl"]!.GetValue<string>());
+        Assert.Equal("/?widget=tasks.summary", tile["queryUrl"]!.GetValue<string>());
     }
 
     private sealed class StubHookRegistry : IHookRegistry

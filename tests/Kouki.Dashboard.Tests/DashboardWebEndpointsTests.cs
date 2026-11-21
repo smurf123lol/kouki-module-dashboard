@@ -81,6 +81,22 @@ public sealed class DashboardWebEndpointsTests : IAsyncLifetime
         Assert.True((await response.Content.ReadAsByteArrayAsync()).Length > 0, $"{path} пустой");
     }
 
+    [Theory]
+    [InlineData("/widget/tasks.summary")]
+    [InlineData("/widget/tasks.vikunja")]
+    [InlineData("/embed/reminders.due")]
+    public async Task Widget_routes_serve_index_html_for_standalone_embedding(string path)
+    {
+        using HttpResponseMessage response = await _client.GetAsync(path);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("text/html", response.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(DashboardStaticFiles.CacheControl, response.Headers.CacheControl?.ToString());
+        string html = await response.Content.ReadAsStringAsync();
+        Assert.Contains("styles.css", html, StringComparison.Ordinal);
+        Assert.Contains("app.js", html, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Favicon_is_served_as_svg()
     {

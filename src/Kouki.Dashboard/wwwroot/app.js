@@ -5,6 +5,7 @@ const state = {
     token: '',
     forceFetch: false,
     pollTimer: null,
+    standaloneWidgetId: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -42,7 +43,17 @@ function setServerStatus(text, mode) {
 
 function initToken() {
     try {
-        if (typeof localStorage !== 'undefined') {
+        if (typeof window !== 'undefined' && window.location) {
+            const params = new URLSearchParams(window.location.search);
+            const queryToken = params.get('token') || params.get('bearer');
+            if (queryToken) {
+                state.token = queryToken.trim();
+                if (typeof localStorage !== 'undefined') {
+                    localStorage.setItem('kouki.token', state.token);
+                }
+            }
+        }
+        if (!state.token && typeof localStorage !== 'undefined') {
             state.token = localStorage.getItem('kouki.token') || '';
         }
     } catch {
@@ -340,9 +351,68 @@ async function handleActionExecute(verb, actionData, rootData) {
 
 /* ---------- загрузка и обновление колоды виджетов ---------- */
 
+async function loadSingleStandaloneDeck(widgetId, force = false) {
+    const container = $('widgets-deck');
+    if (!container) return;
+
+    try {
+        state.forceFetch = force;
+        const url = `/api/dashboard/widgets/${encodeURIComponent(widgetId)}` + (force ? '?force=true' : '');
+        const res = await apiFetch(url);
+        state.forceFetch = false;
+
+        if (!res.ok) {
+            container.innerHTML = `<div class="deck-placeholder">Виджет «${esc(widgetId)}» не найден.</div>`;
+            return;
+        }
+
+        const widget = await res.json();
+        if (!widget || !widget.card) {
+            container.innerHTML = `<div class="deck-placeholder">Виджет «${esc(widgetId)}» не содержит карточки.</div>`;
+            return;
+        }
+
+        container.innerHTML = '';
+        const size = widget.size || 'standard';
+        const widgetWrapper = document.createElement('div');
+        widgetWrapper.className = `widget-item size-${size}`;
+        widgetWrapper.dataset.widgetId = widget.id;
+        widgetWrapper.dataset.size = size;
+
+        const head = document.createElement('div');
+        head.className = 'widget-head';
+        const titleSpan = document.createElement('span');
+        titleSpan.className = 'widget-title';
+        titleSpan.textContent = widget.title || widget.id;
+        const refreshBtn = document.createElement('button');
+        refreshBtn.type = 'button';
+        refreshBtn.className = 'btn icon widget-refresh';
+        refreshBtn.dataset.widgetRefresh = widget.id;
+        refreshBtn.title = 'Обновить';
+        refreshBtn.textContent = '↻';
+        head.appendChild(titleSpan);
+        head.appendChild(refreshBtn);
+
+        const cardEl = renderAdaptiveCard(widget.card, widget.data || {});
+        widgetWrapper.appendChild(head);
+        widgetWrapper.appendChild(cardEl);
+        container.appendChild(widgetWrapper);
+
+        setServerStatus('на связи', 'up');
+    } catch (err) {
+        if (err.message && err.message.includes('401')) return;
+        setServerStatus('ошибка виджета', 'down');
+    }
+}
+
 async function loadWidgetsDeck(force = false) {
     const container = $('widgets-deck');
     if (!container) return;
+
+    if (state.standaloneWidgetId) {
+        await loadSingleStandaloneDeck(state.standaloneWidgetId, force);
+        return;
+    }
 
     try {
         state.forceFetch = force;
@@ -617,14 +687,40 @@ function startPolling() {
     if (state.pollTimer) clearInterval(state.pollTimer);
     state.pollTimer = setInterval(() => {
         if (typeof document !== 'undefined' && document.hidden) return;
-        loadWidgetsDeck(false);
+        if (state.standaloneWidgetId) {
+            loadSingleWidget(state.standaloneWidgetId, false);
+        } else {
+            loadWidgetsDeck(false);
+        }
     }, 10000);
     if (state.pollTimer && typeof state.pollTimer.unref === 'function') {
         state.pollTimer.unref();
     }
 }
 
+function detectStandaloneMode() {
+    try {
+        if (typeof window !== 'undefined' && window.location) {
+            const params = new URLSearchParams(window.location.search);
+            let singleId = params.get('widget');
+            if (!singleId && window.location.pathname) {
+                const match = window.location.pathname.match(/^\/(?:widget|embed)\/(.+)$/);
+                if (match) {
+                    singleId = decodeURIComponent(match[1]);
+                }
+            }
+            if (singleId) {
+                state.standaloneWidgetId = singleId;
+                if (typeof document !== 'undefined' && document.body) {
+                    document.body.classList.add('standalone-tile');
+                }
+            }
+        }
+    } catch {}
+}
+
 function init() {
+    detectStandaloneMode();
     initToken();
     initEvents();
     checkHealth();

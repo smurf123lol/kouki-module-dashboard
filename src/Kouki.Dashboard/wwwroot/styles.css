@@ -661,3 +661,38 @@ body {
         grid-template-columns: 1fr;
     }
 }
+
+/* ---------- Standalone Tile Mode (for iframe embedding / Homarr) ---------- */
+body.standalone-tile {
+    padding: 0;
+    margin: 0;
+    background: transparent;
+    overflow-x: hidden;
+}
+
+body.standalone-tile .spine,
+body.standalone-tile .topbar,
+body.standalone-tile .banner {
+    display: none !important;
+}
+
+body.standalone-tile .layout {
+    padding: 0;
+    margin: 0;
+    max-width: none;
+}
+
+body.standalone-tile .widgets-deck {
+    display: block;
+    padding: 0;
+    margin: 0;
+}
+
+body.standalone-tile .widget-item {
+    grid-column: auto !important;
+    max-height: none !important;
+    border-radius: var(--radius);
+    margin: 0;
+    min-height: 100vh;
+    box-sizing: border-box;
+}
