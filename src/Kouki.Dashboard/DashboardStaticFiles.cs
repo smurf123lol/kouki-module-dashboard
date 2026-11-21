@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.StaticFiles;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 
 namespace Kouki.Dashboard;
@@ -77,6 +78,43 @@ public static class DashboardWebEndpoints
         endpoints.MapGet("/", () => Serve(root, "index.html"));
         endpoints.MapGet("/favicon.ico", () => Serve(root, "favicon.svg", "image/svg+xml"));
 
+        // Эндпоинты презентера дашборда (T164 П4): агрегируют виджеты из внутренней шины хуков.
+        endpoints.MapGet("/api/dashboard/widgets", async (
+            Microsoft.AspNetCore.Http.HttpContext context,
+            CancellationToken ct) =>
+        {
+            DashboardPresenter presenter = ResolvePresenter(context);
+            bool force = context.Request.Query.ContainsKey("force") && bool.TryParse(context.Request.Query["force"], out bool f) && f
+                         || string.Equals(context.Request.Headers.CacheControl, "no-cache", StringComparison.OrdinalIgnoreCase);
+
+            var widgets = await presenter.GetWidgetsAsync(force, ct).ConfigureAwait(false);
+            return Microsoft.AspNetCore.Http.Results.Ok(widgets);
+        });
+
+        endpoints.MapGet("/api/dashboard/widgets/{**id}", async (
+            Microsoft.AspNetCore.Http.HttpContext context,
+            string id,
+            CancellationToken ct) =>
+        {
+            DashboardPresenter presenter = ResolvePresenter(context);
+            bool force = context.Request.Query.ContainsKey("force") && bool.TryParse(context.Request.Query["force"], out bool f) && f
+                         || string.Equals(context.Request.Headers.CacheControl, "no-cache", StringComparison.OrdinalIgnoreCase);
+
+            var widget = await presenter.GetWidgetAsync(id, force, ct).ConfigureAwait(false);
+            return widget is not null
+                ? Microsoft.AspNetCore.Http.Results.Ok(widget)
+                : Microsoft.AspNetCore.Http.Results.NotFound();
+        });
+
+        endpoints.MapGet("/api/dashboard/homarr/board", async (
+            Microsoft.AspNetCore.Http.HttpContext context,
+            CancellationToken ct) =>
+        {
+            DashboardPresenter presenter = ResolvePresenter(context);
+            var board = await presenter.GetHomarrBoardAsync(ct).ConfigureAwait(false);
+            return Microsoft.AspNetCore.Http.Results.Ok(board);
+        });
+
         // Дашборд собран без хешей в именах файлов: браузер не должен держать их
         // в эвристическом кэше, иначе после деплоя новый HTML работает со старым скриптом.
         //
@@ -109,6 +147,14 @@ public static class DashboardWebEndpoints
         });
 
         return endpoints;
+    }
+
+    private static DashboardPresenter ResolvePresenter(Microsoft.AspNetCore.Http.HttpContext context)
+    {
+        return Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<DashboardPresenter>(context.RequestServices)
+            ?? new DashboardPresenter(
+                Microsoft.Extensions.DependencyInjection.ServiceProviderKeyedServiceExtensions.GetKeyedService<Kouki.Kagedama.Contracts.Modules.IHookRegistry>(context.RequestServices, Kouki.Kagedama.Contracts.Modules.HookCallers.Host),
+                Microsoft.Extensions.DependencyInjection.ServiceProviderKeyedServiceExtensions.GetKeyedService<Kouki.Kagedama.Contracts.Modules.IHookReader>(context.RequestServices, "dashboard"));
     }
 
     private static Microsoft.AspNetCore.Http.IResult Serve(string root, string fileName, string? contentType = null)
@@ -167,7 +213,7 @@ public sealed class DashboardModule : Kouki.PluginHost.IKoukiWebModule
     /// <inheritdoc />
     public void ConfigureServices(Microsoft.Extensions.DependencyInjection.IServiceCollection services)
     {
-        // Дашборду сервисы не нужны: только статика.
+        services.AddSingleton<DashboardPresenter>();
     }
 
     /// <inheritdoc />
