@@ -190,22 +190,7 @@ async function hook(name, query) {
     // повторный тик получает 304 и берёт прошлые данные того же ключа.
     if (cached && cached.etag && !state.forceFetch) headers['If-None-Match'] = cached.etag;
 
-    let response;
-    // Сначала опрашиваем презентер виджетов дашборда (T164 П4/П5)
-    let widgetUrl = '/api/dashboard/widgets/' + encodeURIComponent(name);
-    const widgetParams = new URLSearchParams(suffix);
-    if (state.forceFetch) widgetParams.set('force', 'true');
-    const widgetQuery = widgetParams.toString();
-    if (widgetQuery) widgetUrl += '?' + widgetQuery;
-
-    try {
-        response = await fetch(widgetUrl, { headers });
-        if (response.status === 404) {
-            response = await fetch('/api/hooks/' + encodeURIComponent(name) + (suffix ? '?' + suffix : ''), { headers });
-        }
-    } catch {
-        response = await fetch('/api/hooks/' + encodeURIComponent(name) + (suffix ? '?' + suffix : ''), { headers });
-    }
+    const response = await fetch('/api/hooks/' + encodeURIComponent(name) + (suffix ? '?' + suffix : ''), { headers });
 
     if (response.status === 304 && cached) {
         state.hookLoadedAt.set(key, Date.now());
@@ -555,6 +540,7 @@ async function handleActionExecute(verb, actionData, rootData) {
 }
 
 async function loadWidgetsDeck() {
+    if (typeof window === 'undefined' || !window.location) return;
     const container = $('widgets-deck');
     if (!container) return;
 
@@ -1320,12 +1306,13 @@ async function reload(options = {}) {
     state.forceFetch = force;
     try {
         showBanner('');
-        await loadWidgetsDeck();
         await refreshTally();
 
         // Пока в поле ввода печатают или карточку тащат, списки не трогаем: обновим
         // табло и статус, а разметку — когда фокус уйдёт (или нажали «обновить»).
         if (!force && (isUserBusy() || state.dragging || state.editing)) return;
+
+        await loadWidgetsDeck();
 
         if (state.tab === 'tasks') await loadBoard();
         else if (state.tab === 'questions') await loadQuestions();
