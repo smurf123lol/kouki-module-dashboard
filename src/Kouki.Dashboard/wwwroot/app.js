@@ -195,6 +195,14 @@ function renderElements(elements, data, parent) {
                     if (Array.isArray(element.items)) {
                         const itemContainer = document.createElement('div');
                         itemContainer.className = 'ac-container-item' + (element.separator ? ' ac-separator' : '');
+                        if (item && item.id && (item.title !== undefined || item.rawText !== undefined)) {
+                            itemContainer.addEventListener('click', (e) => {
+                                if (e.target && (e.target.closest('.ac-action-btn') || e.target.closest('a'))) {
+                                    return;
+                                }
+                                openTaskModal(item);
+                            });
+                        }
                         renderElements(element.items, item, itemContainer);
                         parent.appendChild(itemContainer);
                     }
@@ -410,6 +418,152 @@ async function loadSingleWidget(widgetId, force = true) {
     }
 }
 
+/* ---------- модальное окно деталей задачи ---------- */
+
+function formatStatus(status) {
+    switch (status) {
+        case 'new': return 'К выполнению';
+        case 'in_progress': return 'В работе';
+        case 'needs_review': return 'На проверке';
+        case 'done': return 'Готово';
+        case 'cancelled': return 'Отменена';
+        default: return status || '—';
+    }
+}
+
+function closeTaskModal() {
+    const modal = $('task-modal');
+    if (modal) {
+        modal.hidden = true;
+    }
+}
+
+function openTaskModal(task) {
+    if (!task) return;
+    const modal = $('task-modal');
+    const titleEl = $('modal-task-title');
+    const bodyEl = $('modal-task-body');
+    const actionsEl = $('modal-task-actions');
+    if (!modal || !titleEl || !bodyEl || !actionsEl) return;
+
+    titleEl.textContent = task.title || 'Задача';
+    bodyEl.innerHTML = '';
+    actionsEl.innerHTML = '';
+
+    // Текст задачи (голос / исходный ввод)
+    if (task.rawText) {
+        const rawSec = document.createElement('div');
+        const rawTitle = document.createElement('div');
+        rawTitle.className = 'modal-section-title';
+        rawTitle.textContent = 'Текст задачи / исходный ввод';
+        const rawBox = document.createElement('div');
+        rawBox.className = 'modal-raw-text';
+        rawBox.textContent = task.rawText;
+        rawSec.appendChild(rawTitle);
+        rawSec.appendChild(rawBox);
+        bodyEl.appendChild(rawSec);
+    }
+
+    // Метаданные: статус, даты, источник, подзадачи, приоритет
+    const metaGrid = document.createElement('div');
+    metaGrid.className = 'modal-meta-grid';
+    const rows = [
+        ['Статус', formatStatus(task.status)],
+        ['ID', task.id || '—'],
+        ['Источник', task.source || '—'],
+        ['Приоритет', task.priority !== undefined ? String(task.priority) : '—'],
+    ];
+
+    if (task.subtasksCount > 0) {
+        rows.push(['Подзадачи', `${task.subtasksDoneCount || 0} из ${task.subtasksCount}`]);
+    }
+
+    if (task.createdAt) {
+        try {
+            rows.push(['Создана', new Date(task.createdAt).toLocaleString('ru-RU')]);
+        } catch {
+            rows.push(['Создана', task.createdAt]);
+        }
+    }
+
+    if (task.updatedAt) {
+        try {
+            rows.push(['Обновлена', new Date(task.updatedAt).toLocaleString('ru-RU')]);
+        } catch {
+            rows.push(['Обновлена', task.updatedAt]);
+        }
+    }
+
+    for (const [lbl, val] of rows) {
+        const l = document.createElement('span');
+        l.className = 'modal-meta-label';
+        l.textContent = lbl;
+        const v = document.createElement('span');
+        v.className = 'modal-meta-val';
+        v.textContent = val;
+        metaGrid.appendChild(l);
+        metaGrid.appendChild(v);
+    }
+    bodyEl.appendChild(metaGrid);
+
+    // Теги
+    if (Array.isArray(task.tags) && task.tags.length > 0) {
+        const tagsSec = document.createElement('div');
+        const tagsTitle = document.createElement('div');
+        tagsTitle.className = 'modal-section-title';
+        tagsTitle.textContent = 'Теги';
+        const tagsList = document.createElement('div');
+        tagsList.className = 'modal-tags';
+        for (const t of task.tags) {
+            const pill = document.createElement('span');
+            pill.className = 'modal-tag';
+            pill.textContent = '#' + t;
+            tagsList.appendChild(pill);
+        }
+        tagsSec.appendChild(tagsTitle);
+        tagsSec.appendChild(tagsList);
+        bodyEl.appendChild(tagsSec);
+    }
+
+    // Кнопки действий
+    function addModalBtn(label, extraClass, onClick) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn' + (extraClass ? ' ' + extraClass : '');
+        b.textContent = label;
+        b.addEventListener('click', async () => {
+            try {
+                b.disabled = true;
+                await onClick();
+                closeTaskModal();
+                await loadWidgetsDeck(true);
+            } catch (err) {
+                showBanner('Ошибка: ' + err.message, true);
+                b.disabled = false;
+            }
+        });
+        actionsEl.appendChild(b);
+    }
+
+    const st = task.status;
+    if (st !== 'in_progress' && st !== 'done') {
+        addModalBtn('▶ В работу', '', () => command('patch_task', { taskId: task.id, status: 'in_progress' }));
+    }
+    if (st !== 'needs_review' && st !== 'done') {
+        addModalBtn('На проверку', '', () => command('patch_task', { taskId: task.id, status: 'needs_review' }));
+    }
+    if (st !== 'done') {
+        addModalBtn('✔ Готово', '', () => command('complete_task', { taskId: task.id }));
+    }
+    if (st !== 'cancelled' && st !== 'done') {
+        addModalBtn('✕ Отменить', '', () => command('patch_task', { taskId: task.id, status: 'cancelled' }));
+    }
+    addModalBtn('🗑 Удалить', '', () => command('delete_task_cascade', { taskId: task.id }));
+    addModalBtn('Закрыть', '', () => closeTaskModal());
+
+    modal.hidden = false;
+}
+
 /* ---------- инициализация и события ---------- */
 
 function initEvents() {
@@ -441,6 +595,22 @@ function initEvents() {
             }
         });
     }
+
+    const modalClose = $('modal-close');
+    if (modalClose) {
+        modalClose.addEventListener('click', closeTaskModal);
+    }
+
+    const modal = $('task-modal');
+    if (modal) {
+        modal.addEventListener('click', (e) => {
+            if (e.target === modal) closeTaskModal();
+        });
+    }
+
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') closeTaskModal();
+    });
 }
 
 function startPolling() {
@@ -489,6 +659,8 @@ const app = {
     handleActionExecute,
     loadWidgetsDeck,
     loadSingleWidget,
+    openTaskModal,
+    closeTaskModal,
 };
 
 if (typeof module !== 'undefined' && module.exports) {
