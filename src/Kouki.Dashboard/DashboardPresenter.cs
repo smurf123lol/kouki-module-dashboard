@@ -101,16 +101,32 @@ public sealed class DashboardPresenter
         };
     }
 
+    private static readonly Dictionary<string, string> LegacyWidgetAliases = new(StringComparer.Ordinal)
+    {
+        ["tasks.summary"] = "kuroishi.tasks.summary",
+        ["tasks.board"] = "kuroishi.tasks.board",
+        ["tasks.recent"] = "kuroishi.tasks.recent",
+        ["tasks.vikunja"] = "kuroishi.tasks.vikunja",
+        ["reminders.due"] = "kuroishi.reminders.due",
+        ["questions.pending"] = "kuroishi.questions.pending",
+        ["telemetry.wake.dataset"] = "ah.wake.dataset",
+        ["journal.audit"] = "ah.journal.audit",
+    };
+
     /// <summary>
     /// Возвращает свежие данные и схему конкретного виджета.
     /// </summary>
-    /// <param name="id">Имя хука виджета (например, tasks.summary).</param>
+    /// <param name="id">Имя хука виджета (например, kuroishi.tasks.summary).</param>
     /// <param name="force">Принудительное чтение в обход TTL-кэша.</param>
     /// <param name="ct">Токен отмены.</param>
     /// <returns>JSON-объект виджета или null, если виджет не найден.</returns>
     public async Task<JsonObject?> GetWidgetAsync(string id, bool force = false, CancellationToken ct = default)
     {
-        HookDescriptor? descriptor = GetDescriptors().FirstOrDefault(d => string.Equals(d.Name, id, StringComparison.Ordinal));
+        IReadOnlyList<HookDescriptor> descriptors = GetDescriptors();
+        HookDescriptor? descriptor = descriptors.FirstOrDefault(d => string.Equals(d.Name, id, StringComparison.Ordinal))
+            ?? (LegacyWidgetAliases.TryGetValue(id, out string? alias)
+                ? descriptors.FirstOrDefault(d => string.Equals(d.Name, alias, StringComparison.Ordinal))
+                : null);
         if (descriptor is null)
         {
             return null;

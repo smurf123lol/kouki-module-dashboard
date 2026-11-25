@@ -23,7 +23,7 @@ dotnet test tests/Kouki.Dashboard.Tests/Kouki.Dashboard.Tests.csproj --artifacts
 ## Интеграция с Homarr
 
 Конфигурации досок Homarr на сервере хранятся в каталоге `/opt/homarr/configs/`:
-- `default.json` — главная доска (`/board/default`): вкладки навигации, внешние сервисы и сводные виджеты модулей (`reminders.due`, `questions.pending`, `telemetry.wake.dataset`);
+- `default.json` — главная доска (`/board/default`): вкладки навигации, внешние сервисы и сводные виджеты модулей (`kuroishi.reminders.due`, `kuroishi.questions.pending`, `ah.wake.dataset`);
 - `tasks.json` — доска задач (`/board/tasks`): вкладки навигации и встроенная канбан-доска Vikunja;
 - `telemetry.json` — доска телеметрии (`/board/telemetry`): вкладки навигации, статистика датасета и страница аудита wake-word.
 
